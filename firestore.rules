@@ -1,0 +1,85 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function admin() {
+      return request.auth != null &&
+        request.auth.token.firebase.sign_in_provider == "google.com" &&
+        request.auth.token.email == "mslinkenglish@gmail.com" &&
+        request.auth.token.email_verified == true;
+    }
+    function student() {
+      return request.auth != null &&
+        request.auth.token.firebase.sign_in_provider == "anonymous";
+    }
+    function own(uid) { return student() && request.auth.uid == uid; }
+    function keyOK(key) { return key.matches('^[a-f0-9]{64}$'); }
+    function ticketPath(key) { return /databases/$(database)/documents/tickets/$(key); }
+    function grantPath(uid,key) { return /databases/$(database)/documents/sessions/$(uid)/grants/$(key); }
+    function enrollPath(id) { return /databases/$(database)/documents/enrollments/$(id); }
+    function attemptPath(uid) { return /databases/$(database)/documents/attempts/$(uid); }
+    function currentTicket(key,t) {
+      let p = enrollPath(t.enrollmentId);
+      return exists(p) && get(p).data.currentTicket == key &&
+        get(p).data.active == true && get(p).data.groupId == t.groupId &&
+        exists(/databases/$(database)/documents/classGroups/$(t.groupId));
+    }
+    function available(key,t) {
+      return keyOK(key) && t.usedBy == null && t.expiresAt > request.time &&
+        currentTicket(key,t);
+    }
+    function attemptOK(key) {
+      let p = attemptPath(request.auth.uid);
+      return exists(p) && get(p).data.key == key &&
+        get(p).data.requestedAt + duration.value(2,'m') >= request.time;
+    }
+    function attemptDataOK() {
+      return request.resource.data.keys().hasOnly(['key','requestedAt']) &&
+        request.resource.data.keys().hasAll(['key','requestedAt']) &&
+        request.resource.data.key is string && keyOK(request.resource.data.key) &&
+        request.resource.data.requestedAt == request.time;
+    }
+    match /classGroups/{groupId} {
+      allow read, write: if admin();
+    }
+    match /enrollments/{id} {
+      allow read, write: if admin();
+    }
+    match /attempts/{uid} {
+      allow get: if admin() || own(uid);
+      allow list: if admin();
+      allow create: if own(uid) && attemptDataOK();
+      allow update: if own(uid) && attemptDataOK() &&
+        request.time >= resource.data.requestedAt + duration.value(8,'s');
+      allow delete: if admin();
+    }
+    match /tickets/{key} {
+      allow list: if admin();
+      allow get: if admin() || (
+        student() && resource.data.usedBy == request.auth.uid &&
+        exists(grantPath(request.auth.uid,key)) && currentTicket(key,resource.data)
+      );
+      allow create, delete: if admin();
+      allow update: if admin() || (
+        student() && available(key,resource.data) && attemptOK(key) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy','usedAt']) &&
+        request.resource.data.usedBy == request.auth.uid &&
+        request.resource.data.usedAt == request.time &&
+        !exists(grantPath(request.auth.uid,key)) &&
+        getAfter(grantPath(request.auth.uid,key)).data.createdAt == request.time
+      );
+    }
+    match /sessions/{uid}/grants/{key} {
+      allow get, list: if admin() || own(uid);
+      allow create: if own(uid) && keyOK(key) &&
+        request.resource.data.keys().hasOnly(['createdAt']) &&
+        request.resource.data.keys().hasAll(['createdAt']) &&
+        request.resource.data.createdAt == request.time &&
+        exists(ticketPath(key)) && available(key,get(ticketPath(key)).data) &&
+        attemptOK(key) &&
+        getAfter(ticketPath(key)).data.usedBy == uid &&
+        getAfter(ticketPath(key)).data.usedAt == request.time;
+      allow update, delete: if admin();
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
