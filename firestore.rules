@@ -76,6 +76,31 @@ service cloud.firestore {
       );
       allow list, delete: if admin();
     }
+    function validProgram(key,program) {
+      let p = ticketPath(key);
+      return student() && key is string && keyOK(key) && exists(p) &&
+        get(p).data.program == program && validAccess(key,get(p).data.groupId,null);
+    }
+    function programMember(program) {
+      let p = /databases/$(database)/documents/sessions/$(request.auth.uid)/programAccess/$(program);
+      return student() && exists(p) && validProgram(get(p).data.key,program);
+    }
+    match /sessions/{uid}/programAccess/{program} {
+      allow get: if admin() || own(uid);
+      allow create, update: if admin() || (
+        own(uid) && accessDataOK() && validProgram(request.resource.data.key,program)
+      );
+      allow list, delete: if admin();
+    }
+    match /curriculumImports/{path=**} { allow read, write: if admin(); }
+    match /curriculumImports/{grade}/learning/{chunk} {
+      allow read: if student() && (
+        (grade == "grade6" && programMember("lop-6")) ||
+        (grade == "grade7" && programMember("lop-7")) ||
+        (grade == "grade8" && programMember("lop-8")) ||
+        (grade == "grade9" && programMember("lop-9"))
+      );
+    }
     match /worksheetLibrary/{id} {
       allow read, write: if admin();
     }
@@ -85,6 +110,11 @@ service cloud.firestore {
       match /assignments/{assignmentId} {
         allow read, write: if admin();
         allow get, list: if student() && resource.data.active == true && groupMember(groupId);
+        match /content/{chunk} {
+          allow read, write: if admin();
+          allow read: if student() && groupMember(groupId) &&
+            get(/databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId)).data.active == true;
+        }
         match /submissions/{enrollmentId} {
           function openAssignment() {
             let p = /databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId);
