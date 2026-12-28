@@ -38,8 +38,71 @@ service cloud.firestore {
         request.resource.data.key is string && keyOK(request.resource.data.key) &&
         request.resource.data.requestedAt == request.time;
     }
+    function validAccess(key, groupId, enrollmentId) {
+      let p = ticketPath(key);
+      return student() && key is string && keyOK(key) &&
+        exists(p) && get(p).data.usedBy == request.auth.uid &&
+        get(p).data.groupId == groupId &&
+        (enrollmentId == null || get(p).data.enrollmentId == enrollmentId) &&
+        exists(grantPath(request.auth.uid,key)) &&
+        currentTicket(key,get(p).data);
+    }
+    function groupMember(groupId) {
+      let p = /databases/$(database)/documents/sessions/$(request.auth.uid)/groupAccess/$(groupId);
+      return student() && exists(p) && validAccess(get(p).data.key,groupId,null);
+    }
+    function enrollmentMember(groupId,id) {
+      let p = /databases/$(database)/documents/sessions/$(request.auth.uid)/enrollmentAccess/$(id);
+      return student() && exists(p) && validAccess(get(p).data.key,groupId,id);
+    }
+    function accessDataOK() {
+      return request.resource.data.keys().hasOnly(['key']) &&
+        request.resource.data.keys().hasAll(['key']) &&
+        request.resource.data.key is string && keyOK(request.resource.data.key);
+    }
+    match /sessions/{uid}/groupAccess/{groupId} {
+      allow get: if admin() || own(uid);
+      allow create, update: if admin() || (
+        own(uid) && accessDataOK() &&
+        validAccess(request.resource.data.key,groupId,null)
+      );
+      allow list, delete: if admin();
+    }
+    match /sessions/{uid}/enrollmentAccess/{id} {
+      allow get: if admin() || own(uid);
+      allow create, update: if admin() || (
+        own(uid) && accessDataOK() && exists(ticketPath(request.resource.data.key)) &&
+        validAccess(request.resource.data.key,get(ticketPath(request.resource.data.key)).data.groupId,id)
+      );
+      allow list, delete: if admin();
+    }
+    match /worksheetLibrary/{id} {
+      allow read, write: if admin();
+    }
     match /classGroups/{groupId} {
       allow read, write: if admin();
+      allow get: if student() && groupMember(groupId);
+      match /assignments/{assignmentId} {
+        allow read, write: if admin();
+        allow get, list: if student() && resource.data.active == true && groupMember(groupId);
+        match /submissions/{enrollmentId} {
+          function openAssignment() {
+            let p = /databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId);
+            return exists(p) && get(p).data.active == true &&
+              get(p).data.dueAt is timestamp && request.time < get(p).data.dueAt;
+          }
+          allow read: if admin();
+          allow get: if student() && enrollmentMember(groupId,enrollmentId);
+          allow create: if student() && enrollmentMember(groupId,enrollmentId) &&
+            openAssignment() &&
+            request.resource.data.keys().hasOnly(['answer','submittedAt']) &&
+            request.resource.data.keys().hasAll(['answer','submittedAt']) &&
+            request.resource.data.answer is string &&
+            request.resource.data.answer.size() > 0 &&
+            request.resource.data.answer.size() <= 20000 &&
+            request.resource.data.submittedAt == request.time;
+        }
+      }
     }
     match /enrollments/{id} {
       allow read, write: if admin();
@@ -83,3 +146,4 @@ service cloud.firestore {
     match /{document=**} { allow read, write: if false; }
   }
 }
+
