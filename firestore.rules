@@ -21,7 +21,8 @@ service cloud.firestore {
       let p = enrollPath(t.enrollmentId);
       return exists(p) && get(p).data.currentTicket == key &&
         get(p).data.active == true && get(p).data.groupId == t.groupId &&
-        exists(/databases/$(database)/documents/classGroups/$(t.groupId));
+        exists(/databases/$(database)/documents/classGroups/$(t.groupId)) &&
+        get(/databases/$(database)/documents/classGroups/$(t.groupId)).data.get("archived",false) == false;
     }
     function available(key,t) {
       return keyOK(key) && t.usedBy == null && t.expiresAt > request.time &&
@@ -31,6 +32,29 @@ service cloud.firestore {
       let p = attemptPath(request.auth.uid);
       return exists(p) && get(p).data.key == key &&
         get(p).data.requestedAt + duration.value(2,'m') >= request.time;
+    }
+    // Shared invitation contains only opaque ticket hashes, not family information.
+    function sharedInvitePath(key) { return /databases/$(database)/documents/sharedInvites/$(key); }
+    function invitationAllows(key,t) {
+      let alias = t.get('sharedKey','');
+      return (alias == '' || alias == null) ? attemptOK(key) :
+        (alias is string && keyOK(alias) && attemptOK(alias) &&
+         exists(sharedInvitePath(alias)) &&
+         get(sharedInvitePath(alias)).data.usedBy == request.auth.uid &&
+         get(sharedInvitePath(alias)).data.expiresAt > request.time &&
+         key in get(sharedInvitePath(alias)).data.ticketKeys);
+    }
+    match /features/msManagementV2 { allow get: if admin() || student(); }
+    match /sharedInvites/{alias} {
+      allow read, create, update, delete: if admin();
+      allow get: if student() && keyOK(alias) && resource.data.usedBy == request.auth.uid;
+      allow update: if student() && keyOK(alias) && attemptOK(alias) &&
+        resource.data.usedBy == null && resource.data.expiresAt > request.time &&
+        resource.data.ticketKeys is list && resource.data.ticketKeys.size() >= 2 &&
+        resource.data.ticketKeys.size() <= 8 &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy','usedAt']) &&
+        request.resource.data.usedBy == request.auth.uid &&
+        request.resource.data.usedAt == request.time;
     }
     function attemptDataOK() {
       return request.resource.data.keys().hasOnly(['key','requestedAt']) &&
@@ -107,6 +131,39 @@ service cloud.firestore {
     match /classGroups/{groupId} {
       allow read, write: if admin();
       allow get: if student() && groupMember(groupId);
+      // Learning telemetry is isolated by enrollment and is not a grade.
+      match /studySessions/{sessionId} {
+        function sessionShape(v) {
+          return v.keys().hasAll(['enrollmentId','ownerUid','program','kind','topic','lesson','startedAt','updatedAt','seconds','viewed','total','finished']) &&
+            v.keys().hasOnly(['enrollmentId','ownerUid','program','kind','topic','lesson','startedAt','updatedAt','seconds','viewed','total','finished']) &&
+            v.enrollmentId is string && v.enrollmentId.size() > 0 && v.enrollmentId.size() <= 150 &&
+            v.ownerUid == request.auth.uid &&
+            v.program is string && v.program == get(/databases/$(database)/documents/classGroups/$(groupId)).data.program &&
+            v.kind in ['vocab','grammar'] && v.topic is string && v.topic.size() > 0 && v.topic.size() <= 160 &&
+            v.lesson is string && v.lesson.size() <= 180 &&
+            v.startedAt is timestamp && v.updatedAt == request.time &&
+            v.seconds is int && v.seconds >= 0 && v.seconds <= 86400 &&
+            v.total is int && v.total >= 0 && v.total <= 1000 &&
+            v.viewed is int && v.viewed >= 0 && v.viewed <= v.total &&
+            v.finished is bool && (!v.finished || v.total == 0 || v.viewed == v.total);
+        }
+        allow read, write: if admin();
+        allow create: if student() && sessionId.matches('^[A-Za-z0-9]{20}$') &&
+          sessionShape(request.resource.data) &&
+          enrollmentMember(groupId,request.resource.data.enrollmentId) &&
+          request.resource.data.startedAt == request.time &&
+          request.resource.data.seconds == 0 && request.resource.data.viewed == 0 &&
+          request.resource.data.finished == false;
+        allow update: if student() && resource.data.ownerUid == request.auth.uid &&
+          enrollmentMember(groupId,resource.data.enrollmentId) &&
+          sessionShape(request.resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt','seconds','viewed','finished']) &&
+          request.resource.data.seconds >= resource.data.seconds &&
+          request.resource.data.seconds <= resource.data.seconds + 60 &&
+          request.time + duration.value(5,'s') >= resource.data.startedAt + duration.value(request.resource.data.seconds,'s') &&
+          request.resource.data.viewed >= resource.data.viewed &&
+          (!resource.data.finished || request.resource.data.finished);
+      }
       match /assignments/{assignmentId} {
         allow read, write: if admin();
         allow get, list: if student() && resource.data.active == true && groupMember(groupId);
@@ -198,7 +255,7 @@ service cloud.firestore {
       );
       allow create, delete: if admin();
       allow update: if admin() || (
-        student() && available(key,resource.data) && attemptOK(key) &&
+        student() && available(key,resource.data) && invitationAllows(key,resource.data) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy','usedAt']) &&
         request.resource.data.usedBy == request.auth.uid &&
         request.resource.data.usedAt == request.time &&
@@ -213,7 +270,7 @@ service cloud.firestore {
         request.resource.data.keys().hasAll(['createdAt']) &&
         request.resource.data.createdAt == request.time &&
         exists(ticketPath(key)) && available(key,get(ticketPath(key)).data) &&
-        attemptOK(key) &&
+        invitationAllows(key,get(ticketPath(key)).data) &&
         getAfter(ticketPath(key)).data.usedBy == uid &&
         getAfter(ticketPath(key)).data.usedAt == request.time;
       allow update, delete: if admin();
