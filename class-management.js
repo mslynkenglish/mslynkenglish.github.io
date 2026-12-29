@@ -1032,10 +1032,10 @@ async function mgCopyCode(id){
  if(!alias.exists()||alias.data().usedBy)throw Error('Mã chung đã kích hoạt. Nếu cần thêm thiết bị, cô cấp mã mới.');
  await mgCopy('Ms Lynk’s English Class\nHọc sinh: '+mgName(s.studentName)+'\nCác lớp: '+linked.map(x=>groups.find(g=>g.id===x.groupId)?.name||'Lớp học').join(', ')+'\nSố Zalo: '+s.phone+'\nMã truy cập chung: '+s.code+'\nHạn: '+formatDate(t.expiresAt)+'\nhttps://mslynkenglish.github.io/#lop-cua-toi','mã chung');return true;
 }
-const mgTicketCommit=async(uid,key)=>{const batch=F.writeBatch(studentDb);batch.update(doc(studentDb,'tickets',key),{usedBy:uid,usedAt:F.serverTimestamp()});batch.set(F.doc(studentDb,'sessions',uid,'grants',key),{createdAt:F.serverTimestamp()});await batch.commit()};
+const mgTicketCommit=async(uid,key,d=studentDb)=>{const batch=F.writeBatch(d);batch.update(doc(d,'tickets',key),{usedBy:uid,usedAt:F.serverTimestamp()});batch.set(F.doc(d,'sessions',uid,'grants',key),{createdAt:F.serverTimestamp()});await batch.commit()};
 const mgDenied=e=>['permission-denied','not-found'].includes(e?.code);
-async function mgClaimShared(uid,alias){
- const ref=doc(studentDb,'sharedInvites',alias);let snap;
+async function mgClaimShared(uid,alias,d=studentDb){
+ const ref=doc(d,'sharedInvites',alias);let snap;
  try{snap=await F.getDocFromServer(ref)}catch(e){if(!mgDenied(e))throw e}
  if(!snap?.exists()){
   try{await F.updateDoc(ref,{usedBy:uid,usedAt:F.serverTimestamp()})}catch(e){if(mgDenied(e))return [];throw e}
@@ -1046,7 +1046,7 @@ async function mgClaimShared(uid,alias){
  if(!Array.isArray(keys)||keys.length<2||keys.length>8||keys.some(k=>!/^[a-f0-9]{64}$/.test(k)))return [];
  for(const key of keys){
   // Each grant is an atomic ticket + grant pair. A revoked class does not block the others.
-  try{await mgTicketCommit(uid,key)}catch(e){if(!mgDenied(e))throw e}
+  try{await mgTicketCommit(uid,key,d)}catch(e){if(!mgDenied(e))throw e}
  }
  return keys;
 }
@@ -1131,6 +1131,86 @@ async function mgStudyReport(gid){
  host.querySelector('#mg-study-csv').onclick=()=>{if(!adminOK||gid!==selected)return;mgCSV([['Học sinh','Loại','Bài học','Bắt đầu','Lần cuối','Giây hiển thị','Thẻ đã xem','Tổng thẻ','Trạng thái'],...rows.flatMap(x=>x.list.map(l=>[mgName(x.s.studentName),l.kind,l.topic,formatDate(l.startedAt),formatDate(l.updatedAt),l.seconds,l.viewed,l.total,l.finished?'Xem hết / tự xác nhận':'Đã mở']))],'Nhat_ky_tu_hoc_Ms_Lynk.csv')};
  }catch(e){if(host.isConnected)host.innerHTML='<p class="work-error">'+html('Chưa đọc được nhật ký: '+errText(e))+'</p>'}
 }
+
+// Live integration test, accessible only to the verified administrator on the audit route.
+let mgLiveQA=false;
+async function mgRunLiveQA(host){
+ requireAdmin();if(mgLiveQA)return;mgLiveQA=true;
+ const tag=crypto.randomUUID(),logRows=[],refs=[],apps=[],ownership=[],phone='0000000000',ids=[0,1,2].map(i=>'nmtest-'+tag+'-'+i);
+ const log=t=>{logRows.push(t);host.textContent=logRows.join('\n')};
+ const deny=async(fn,label)=>{try{await fn()}catch(e){if(e?.code==='permission-denied'){log('✓ '+label);return}throw e}throw Error('Quyền không đúng: '+label)};
+ let setUp=false,cleanOK=true,success=false;
+ try{
+  const ok=await mgFeature(db);if(!ok)throw Error('Chưa xác nhận được Rules mới trên Firebase.');
+  log('✓ Rules quản lý mới đã hoạt động.');
+  const code=randomCode(),legacyCode=randomCode(),alias=await keyFor(phone,code),legacy=await keyFor(phone,legacyCode),keys=await Promise.all(ids.slice(0,2).map(id=>mgTicketKey(alias,id)));keys.push(legacy);
+  if(new Set([alias,...keys]).size!==4)throw Error('Trùng mã thử ngẫu nhiên, chạy lại.');
+  const ar=doc(db,'sharedInvites',alias),tr=keys.map(k=>doc(db,'tickets',k)),gr=ids.map(id=>doc(db,'classGroups',id)),er=ids.map(id=>doc(db,'enrollments',id)),programs=['lop-6','lop-7','lop-8'],exp=F.Timestamp.fromMillis(Date.now()+3600000);
+  const all=[ar,...tr,...gr,...er];refs.push(...all);
+  await F.runTransaction(db,async tx=>{
+   const snaps=await Promise.all(all.map(r=>tx.get(r)));if(snaps.some(s=>s.exists()))throw Error('Đụng ID có sẵn. Không tạo dữ liệu thử.');
+   tx.set(ar,{ticketKeys:keys.slice(0,2),expiresAt:exp,usedBy:null,usedAt:null,createdAt:F.serverTimestamp()});
+   for(let i=0;i<3;i++){
+    const name='TEST nghiệm thu '+(i+1),studentName=i===2?'Học sinh TEST khác':'Học sinh TEST chung';
+    tx.set(gr[i],{name,program:programs[i],test:true,createdAt:F.serverTimestamp()});
+    tx.set(er[i],{studentName,parentName:'PH TEST',phone,groupId:ids[i],program:programs[i],active:true,code:i===2?legacyCode:code,currentTicket:keys[i],sharedKey:i===2?null:alias,expiresAt:exp,createdAt:F.serverTimestamp()});
+    let ticket={enrollmentId:ids[i],groupId:ids[i],program:programs[i],studentName,groupName:name,expiresAt:exp,usedBy:null,usedAt:null,createdAt:F.serverTimestamp()};if(i!==2)ticket.sharedKey=alias;tx.set(tr[i],ticket);
+   }
+  });setUp=true;log('✓ Tạo 3 lớp và 3 hồ sơ TEST độc lập, không dùng thông tin thật.');
+  for(let i=0;i<2;i++){const app=appAPI.initializeApp(config,'mslynk-v2-qa-'+tag+'-'+i);const auth=A.getAuth(app);apps.push({app,auth});await A.setPersistence(auth,A.inMemoryPersistence);const uid=(await A.signInAnonymously(auth)).user.uid,d=F.getFirestore(app);ownership.push({uid,d})}
+  const [u,v]=ownership;
+  const claim=async(o,key)=>{const ref=doc(o.d,'attempts',o.uid);refs.push(doc(db,'attempts',o.uid));await F.setDoc(ref,{key,requestedAt:F.serverTimestamp()});o.lastClaim=performance.now()};
+  const rememberGrant=(o,i)=>{refs.push(F.doc(db,'sessions',o.uid,'grants',keys[i]),F.doc(db,'sessions',o.uid,'groupAccess',ids[i]),F.doc(db,'sessions',o.uid,'enrollmentAccess',ids[i]),F.doc(db,'sessions',o.uid,'programAccess',programs[i]))};
+  const access=async(o,i)=>{await F.setDoc(F.doc(o.d,'sessions',o.uid,'enrollmentAccess',ids[i]),{key:keys[i]});await F.setDoc(F.doc(o.d,'sessions',o.uid,'groupAccess',ids[i]),{key:keys[i]});await F.setDoc(F.doc(o.d,'sessions',o.uid,'programAccess',programs[i]),{key:keys[i]});const s=await F.getDocFromServer(doc(o.d,'classGroups',ids[i]));if(!s.exists())throw Error('Không vào được lớp TEST.')};
+  const studyRef=(o,i)=>F.doc(F.collection(o.d,'classGroups',ids[i],'studySessions'));
+  const rememberStudy=(r,i)=>refs.push(F.doc(db,'classGroups',ids[i],'studySessions',r.id));
+  const record=(o,i,kind,total)=>({enrollmentId:ids[i],ownerUid:o.uid,program:programs[i],kind,topic:'Bài TEST '+kind,lesson:'qa-'+kind,startedAt:F.serverTimestamp(),updatedAt:F.serverTimestamp(),seconds:0,viewed:0,total,finished:false});
+  if(!await mgFeature(u.d))throw Error('Học sinh không nhận được tính năng mới.');
+  await deny(()=>F.getDocFromServer(doc(u.d,'sharedInvites',alias)),'Chưa kích hoạt không đọc được mã chung');
+  await deny(()=>F.getDocFromServer(doc(u.d,'classGroups',ids[0])),'Chưa kích hoạt không vào được lớp');
+  const before=studyRef(u,0);rememberStudy(before,0);await deny(()=>F.setDoc(before,record(u,0,'vocab',2)),'Chưa cấp quyền không được ghi nhật ký');
+  await claim(u,alias);rememberGrant(u,0);rememberGrant(u,1);const redeemed=await mgClaimShared(u.uid,alias,u.d);
+  if(redeemed.length!==2||!keys.slice(0,2).every(k=>redeemed.includes(k)))throw Error('Mã chung không mở được đúng 2 lớp.');
+  await access(u,0);await access(u,1);log('✓ Một mã chung 9 số mở đúng 2 lớp.');
+  await mgClaimShared(u.uid,alias,u.d);for(const i of [0,1])if(!(await F.getDocFromServer(doc(u.d,'classGroups',ids[i]))).exists())throw Error('Nhập lại mã làm mất quyền lớp.');log('✓ Nhập lại mã trên cùng thiết bị không làm mất lớp.');
+  await deny(()=>F.getDocFromServer(doc(u.d,'classGroups',ids[2])),'Không thể đọc lớp ngoài mã chung');
+  // Second device tests single-use alias, then legacy activation without waiting 8s by using separate test ordering.
+  await claim(v,alias);
+  const blocked=await mgClaimShared(v.uid,alias,v.d);if(blocked.length)throw Error('Thiết bị khác dùng lại được mã.');
+  log('✓ Thiết bị khác không dùng lại được mã chung.');
+  // Use a server-verified timestamp and the ordinary 8-second cooldown, do not bypass it.
+  const delay=Math.max(0,8500-(performance.now()-v.lastClaim));
+  if(delay>0)await new Promise(resolve=>setTimeout(resolve,Math.min(delay,9000)));
+  await claim(v,legacy);rememberGrant(v,2);await mgTicketCommit(v.uid,legacy,v.d);await access(v,2);log('✓ Mã riêng 9 số kiểu cũ vẫn kích hoạt bình thường.');
+  const vocab=studyRef(u,0),grammar=studyRef(u,1);rememberStudy(vocab,0);rememberStudy(grammar,1);
+  await F.setDoc(vocab,record(u,0,'vocab',2));await F.updateDoc(vocab,{seconds:2,viewed:2,finished:true,updatedAt:F.serverTimestamp()});log('✓ Từ vựng lưu đúng lượt học, số giây, 2/2 thẻ và xem hết.');
+  await F.setDoc(grammar,record(u,1,'grammar',0));await F.updateDoc(grammar,{seconds:1,viewed:0,finished:true,updatedAt:F.serverTimestamp()});log('✓ Ngữ pháp lưu lượt học và xác nhận đã đọc.');
+  const foreign=studyRef(v,0);rememberStudy(foreign,0);await deny(()=>F.setDoc(foreign,record(v,0,'vocab',2)),'Học sinh lớp khác không ghi nhật ký thay người khác');
+  const foreignUpdate=F.doc(v.d,'classGroups',ids[0],'studySessions',vocab.id);await deny(()=>F.updateDoc(foreignUpdate,{viewed:2,updatedAt:F.serverTimestamp()}),'Học sinh khác không sửa nhật ký');
+  await deny(()=>F.getDocsFromServer(F.collection(u.d,'classGroups',ids[0],'studySessions')),'Học sinh không xem danh sách nhật ký');
+  await deny(()=>F.updateDoc(vocab,{seconds:2000,updatedAt:F.serverTimestamp()}),'Từ chối tăng thời gian bất thường');
+  const read=await Promise.all(ids.slice(0,2).map(g=>listDocs(F.query(F.collection(db,'classGroups',g,'studySessions'),F.where('startedAt','>=',F.Timestamp.fromMillis(Date.now()-86400000)),F.orderBy('startedAt','desc'),F.limit(3001)))));
+  const row=mgStudyReportRows(ids.slice(0,2).map(id=>({id,studentName:'Học sinh TEST'})),read.flat());
+  if(row[0].vocab!==1||row[0].seconds!==2||row[1].grammar!==1||row[1].finished!==1||row[1].seconds!==1)throw Error('Báo cáo tự học không khớp dữ liệu đã ghi.');
+  log('✓ Giáo viên đọc báo cáo đúng theo từng lớp và từng học sinh.');
+  await F.updateDoc(er[0],{active:false});await deny(()=>F.getDocFromServer(doc(u.d,'classGroups',ids[0])),'Tạm dừng một hồ sơ khóa đúng quyền lớp đó');
+  if(!(await F.getDocFromServer(doc(u.d,'classGroups',ids[1]))).exists())throw Error('Khóa nhầm lớp khác.');
+  await deny(()=>F.updateDoc(vocab,{seconds:3,updatedAt:F.serverTimestamp()}),'Hồ sơ tạm dừng không tiếp tục ghi nhật ký');
+  log('✓ Lớp còn lại của cùng học sinh vẫn truy cập được.');success=true;
+ }catch(e){log('✗ Chưa đạt: '+errText(e)+(e?.code?' ['+e.code+']':''))}
+ finally{
+  if(setUp)try{const b=F.writeBatch(db);const uniq=new Map(refs.map(r=>[r.path,r]));uniq.forEach(r=>b.delete(r));await b.commit();const check=await Promise.all(ids.map(id=>F.getDocFromServer(doc(db,'classGroups',id))));if(check.some(s=>s.exists()))throw Error('Chưa dọn được lớp TEST.');log('✓ Đã dọn sạch các hồ sơ, mã, nhật ký và quyền thử.')}catch(e){cleanOK=false;log('✗ Cần dọn nhóm TEST: '+ids.join(', ')+' · '+errText(e))}
+  for(const {app,auth} of apps)try{if(auth.currentUser)await A.deleteUser(auth.currentUser);await appAPI.deleteApp(app)}catch(e){cleanOK=false;log('! Chưa xóa được một phiên đăng nhập giả: '+errText(e))}
+  if(success&&cleanOK)log('KẾT QUẢ: ĐẠT – Mã chung, mã riêng, nhật ký, báo cáo và cách ly quyền.');else log('KẾT QUẢ: CHƯA NGHIỆM THU ĐẦY ĐỦ.');
+  mgLiveQA=false;
+ }
+}
+const mgAuditBase=mountAudit;
+mountAudit=function(){
+ mgAuditBase();const el=document.getElementById('nm-admin-audit');if(!adminOK||!el||el.querySelector('#mg-live-qa'))return;
+ const button=document.createElement('button');button.id='mg-live-qa';button.type='button';button.className='access-btn';button.textContent='Nghiệm thu quản lý học sinh (mã + tự học)';el.insertBefore(button,el.querySelector('pre'));
+ button.onclick=async()=>{if(!confirm('Chạy thử bằng 3 lớp/hồ sơ giả, sau đó tự dọn. Không thay đổi lớp, học sinh, bài đã giao hoặc điểm thật. Tiếp tục?'))return;const bs=[...el.querySelectorAll('button')];bs.forEach(b=>b.disabled=true);try{await mgRunLiveQA(el.querySelector('pre'))}finally{bs.forEach(b=>b.disabled=false)}};
+};
 
 boot();
 
