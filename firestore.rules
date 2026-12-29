@@ -115,16 +115,61 @@ service cloud.firestore {
           allow read: if student() && groupMember(groupId) &&
             get(/databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId)).data.active == true;
         }
+        function assignmentPath() {
+          return /databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId);
+        }
+        function openAssignment() {
+          return exists(assignmentPath()) && get(assignmentPath()).data.active == true &&
+            get(assignmentPath()).data.dueAt is timestamp && request.time < get(assignmentPath()).data.dueAt;
+        }
+        function progressPath(id) {
+          return /databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId)/progress/$(id);
+        }
+        function submissionPath(id) {
+          return /databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId)/submissions/$(id);
+        }
+        function integrityRequired(id) {
+          return get(assignmentPath()).data.get('integrityVersion',0) == 1 || exists(progressPath(id));
+        }
+        function progressDataOK() {
+          return request.resource.data.keys().hasOnly(['status','token','updatedAt']) &&
+            request.resource.data.keys().hasAll(['status','token','updatedAt']) &&
+            request.resource.data.token is string &&
+            request.resource.data.token.matches('^[a-f0-9-]{36}$') &&
+            request.resource.data.updatedAt == request.time;
+        }
+        match /progress/{enrollmentId} {
+          allow read, write: if admin();
+          allow get: if student() && enrollmentMember(groupId,enrollmentId);
+          allow create: if student() && enrollmentMember(groupId,enrollmentId) &&
+            openAssignment() && !exists(submissionPath(enrollmentId)) &&
+            progressDataOK() && request.resource.data.status == 'running';
+          allow update: if student() && enrollmentMember(groupId,enrollmentId) &&
+            progressDataOK() && (
+              (resource.data.status == 'ready' && request.resource.data.status == 'running' &&
+                request.resource.data.token != resource.data.token && openAssignment() &&
+                !exists(submissionPath(enrollmentId))) ||
+              (resource.data.status == 'running' && request.resource.data.token == resource.data.token &&
+                (request.resource.data.status == 'locked' ||
+                 (request.resource.data.status == 'submitted' && openAssignment() &&
+                  !exists(submissionPath(enrollmentId)) &&
+                  getAfter(submissionPath(enrollmentId)).data.submittedAt == request.time)))
+            );
+        }
         match /submissions/{enrollmentId} {
-          function openAssignment() {
-            let p = /databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId);
-            return exists(p) && get(p).data.active == true &&
-              get(p).data.dueAt is timestamp && request.time < get(p).data.dueAt;
-          }
+          // Only isolated synthetic QA groups may have their test submissions cleaned up.
+          allow delete: if admin() && groupId.matches('^nmtest-[a-f0-9-]{36}$') &&
+            get(/databases/$(database)/documents/classGroups/$(groupId)).data.test == true;
           allow read: if admin();
           allow get: if student() && enrollmentMember(groupId,enrollmentId);
           allow create: if student() && enrollmentMember(groupId,enrollmentId) &&
             openAssignment() &&
+            (!integrityRequired(enrollmentId) ||
+             (exists(progressPath(enrollmentId)) &&
+              get(progressPath(enrollmentId)).data.status == 'running' &&
+              getAfter(progressPath(enrollmentId)).data.status == 'submitted' &&
+              getAfter(progressPath(enrollmentId)).data.token == get(progressPath(enrollmentId)).data.token &&
+              getAfter(progressPath(enrollmentId)).data.updatedAt == request.time)) &&
             request.resource.data.keys().hasOnly(['answer','submittedAt']) &&
             request.resource.data.keys().hasAll(['answer','submittedAt']) &&
             request.resource.data.answer is string &&
@@ -176,4 +221,5 @@ service cloud.firestore {
     match /{document=**} { allow read, write: if false; }
   }
 }
+
 

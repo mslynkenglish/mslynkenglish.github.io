@@ -74,7 +74,7 @@ async function assignWorks(data){
  if(ids.length>100)throw Error("Mỗi lần giao tối đa 100 bài.");
  const ws=ids.map(id=>worksheets.find(w=>w.id===id&&w.program===group.program));
  if(ws.some(w=>!w)||ws.some(w=>assigned.some(a=>a.id===w.id)))throw Error("Có bài không hợp lệ hoặc đã giao. Làm mới danh sách.");
- await F.runTransaction(db,async tx=>{const refs=ws.map(w=>assignmentDoc(db,group.id,w.id));const snapshots=await Promise.all(refs.map(r=>tx.get(r)));if(snapshots.some(s=>s.exists()))throw Error("Có bài đã giao ở thiết bị khác. Làm mới danh sách.");ws.forEach((w,i)=>tx.set(refs[i],{worksheetId:w.id,title:w.title,source:w.source,unit:w.unit,prompt:w.prompt,kind:"written",active:true,dueAt,createdAt:F.serverTimestamp(),updatedAt:F.serverTimestamp()}));});
+ await F.runTransaction(db,async tx=>{const refs=ws.map(w=>assignmentDoc(db,group.id,w.id));const snapshots=await Promise.all(refs.map(r=>tx.get(r)));if(snapshots.some(s=>s.exists()))throw Error("Có bài đã giao ở thiết bị khác. Làm mới danh sách.");ws.forEach((w,i)=>tx.set(refs[i],{worksheetId:w.id,title:w.title,source:w.source,unit:w.unit,prompt:w.prompt,kind:"written",integrityVersion:1,active:true,dueAt,createdAt:F.serverTimestamp(),updatedAt:F.serverTimestamp()}));});
  await loadAssigned();paint();message("Đã giao "+ids.length+" bài cho "+group.name+".");
 }
 async function updateAssigned(id,data){
@@ -403,15 +403,145 @@ assignWorks=async function(data){
  if(ids.length>20)throw Error('Mỗi lần giao tối đa 20 bài tương tác.');
  const dueAt=dueFrom(data);let success=0;
  for(const w of ws){const ref=assignmentDoc(db,group.id,w.id),chunks=w.kind==='interactive'?chunkText(JSON.stringify(w.payload)):[];if(chunks.length>40||new TextEncoder().encode(chunks.join('')).length>5000000)throw Error('Bài quá lớn để giao trong một lần.');
- await F.runTransaction(db,async tx=>{if((await tx.get(ref)).exists())throw Error('Bài đã được giao.');tx.set(ref,{worksheetId:w.id,title:w.title,source:w.source,unit:w.unit,prompt:w.kind==='interactive'?'Worksheet tương tác':w.prompt||'',kind:w.kind,active:true,dueAt,createdAt:F.serverTimestamp(),updatedAt:F.serverTimestamp()});chunks.forEach((payload,index)=>tx.set(F.doc(db,'classGroups',group.id,'assignments',w.id,'content',String(index).padStart(4,'0')),{index,payload}));});success++}
+ await F.runTransaction(db,async tx=>{if((await tx.get(ref)).exists())throw Error('Bài đã được giao.');tx.set(ref,{worksheetId:w.id,title:w.title,source:w.source,unit:w.unit,prompt:w.kind==='interactive'?'Worksheet tương tác':w.prompt||'',kind:w.kind,integrityVersion:1,active:true,dueAt,createdAt:F.serverTimestamp(),updatedAt:F.serverTimestamp()});chunks.forEach((payload,index)=>tx.set(F.doc(db,'classGroups',group.id,'assignments',w.id,'content',String(index).padStart(4,'0')),{index,payload}));});success++}
  await loadAssigned();paint();message('Đã giao '+success+' bài cho '+group.name+'.');
 };
 async function assignmentPayload(d,group,id){const rows=await listDocs(F.collection(d,'classGroups',group,'assignments',id,'content'));if(!rows.length)throw Error('Chưa có nội dung bài tập');rows.sort((a,b)=>a.index-b.index);if(rows.some((r,i)=>r.index!==i))throw Error('Thiếu phần nội dung bài');return JSON.parse(rows.map(r=>r.payload).join(''))}
-openWork=async function(id){const prev=currentWork;await baseOpenWork(id);const w=currentWork;if(!w||w===prev||w.a.kind!=='interactive')return;const t=grants.find(x=>x.key===w.key);if(!t)return;w.payload=await assignmentPayload(studentDb,t.groupId,w.a.id);paint();root.querySelector('#studentWorkPanel')?.scrollIntoView({block:'start'})};
-studentWorkPanel=function(){const w=currentWork;if(!w||w.a.kind!=='interactive')return baseStudentPanel();return '<section class="access-block" id="studentWorkPanel"><div class="access-top"><h2>'+html(w.a.title)+'</h2>'+btn('closeWork','Đóng bài','secondary')+'</div><div id="nm-student-interactive">'+(w.payload?'':'Đang tải nội dung bài…')+'</div></section>'};
-function mountStudent(){const host=root.querySelector('#nm-student-interactive'),w=currentWork;if(!host||!w?.payload)return;let result=null;if(w.result)try{result=JSON.parse(w.result.answer)}catch{}const closed=!w.a.active||w.a.dueAt?.toMillis?.()<=Date.now();if(closed&&!result){host.innerHTML='<p class="work-error">Bài đã hết hạn hoặc thu hồi.</p>';return}w.interactive=mountInteractive(host,w.payload,{state:w.interactive,result,closed,onChange:state=>{w.interactive=state;w.draft='Có câu trả lời chưa nộp'},submit:async answers=>{const t=grants.find(t=>t.key===w.key);if(!t||!confirm('Nộp bài? Sau khi nộp không thể sửa.'))return false;const value=JSON.stringify(answers);if(value.length>20000)throw Error('Câu trả lời vượt giới hạn.');const ref=submissionDoc(studentDb,t.groupId,w.a.id,t.enrollmentId);await F.setDoc(ref,{answer:value,submittedAt:F.serverTimestamp()});w.result=(await F.getDocFromServer(ref)).data();w.draft='';paint();message('Đã nộp bài cho giáo viên.')}})}
-paint=function(){basePaint();if(route()==='lop-cua-toi')mountStudent()};
-showResults=async function(id){const a=assigned.find(x=>x.id===id);if(!a||a.kind!=='interactive')return baseShowResults(id);requireAdmin();const g=selected,payload=await assignmentPayload(db,g,id),rs=await listDocs(submissionCol(db,g,id));if(selected!==g)return;const el=root.querySelector('#assignmentResults');if(!el)return;const map=new Map(rs.map(r=>[r.id,r]));el.innerHTML='<h3>Kết quả · '+html(a.title)+'</h3>'+histories.filter(s=>s.groupId===g&&(s.active||map.has(s.id))).map(s=>{const r=map.get(s.id);if(!r)return '<div class="work-item">'+html(s.studentName)+' · Chưa nộp</div>';let answers;try{answers=JSON.parse(r.answer)}catch{return '<div class="work-item">'+html(s.studentName)+' · Dữ liệu bài nộp cần kiểm tra</div>'}const score=scoreInteractive(payload,answers);return '<details class="nm-unit"><summary>'+html(s.studentName)+' · '+(score.total?score.score+'/'+score.total+' điểm tự chấm':'Chờ giáo viên chấm')+(score.manual?' · Chờ chấm '+score.manual+' câu':'')+'</summary>'+payload.stations.map((st,i)=>'<h4>'+html(st.name)+'</h4>'+(st.questions||[]).map((q,j)=>{const x=questionResult(q,answers?.[i]?.[j],payload.manualAll,versionOf(payload)===2);return '<div class="nm-question"><b>'+html(q.q)+'</b><p>Học sinh: '+html(answers?.[i]?.[j])+'</p><p>'+html(x.manual?'Cần giáo viên chấm':(x.correct?'Đúng':'Sai')+' · Đáp án: '+x.expected)+'</p></div>'}).join('')).join('')+'</details>'}).join('');el.scrollIntoView({block:'nearest'})};
+// Assignment attempts: independent of the one-time login ticket in /attempts.
+// Only a teacher can change a locked or interrupted attempt back to ready.
+const progressDoc=(d,g,a,e)=>F.doc(d,'classGroups',g,'assignments',a,'progress',e);
+const progressCol=(d,g,a)=>F.collection(d,'classGroups',g,'assignments',a,'progress');
+const workClosed=w=>!w.a.active||w.a.dueAt?.toMillis?.()<=Date.now();
+const refsFor=(d,g,a,e)=>({p:progressDoc(d,g,a,e),r:submissionDoc(d,g,a,e)});
+async function beginAttempt(d,g,a,e){
+ const {p,r}=refsFor(d,g,a,e),token=crypto.randomUUID();
+ return F.runTransaction(d,async tx=>{
+  const [ps,rs]=await Promise.all([tx.get(p),tx.get(r)]);
+  if(rs.exists())return {status:'submitted',result:rs.data()};
+  const prior=ps.exists()?ps.data():null;
+  if(prior?.status==='running'){
+   tx.set(p,{status:'locked',token:prior.token,updatedAt:F.serverTimestamp()});return {status:'locked',token:prior.token};
+  }
+  if(prior&&prior.status!=='ready')return {status:prior.status,token:prior.token};
+  tx.set(p,{status:'running',token,updatedAt:F.serverTimestamp()});return {status:'running',token};
+ });
+}
+async function lockAttempt(d,g,a,e,token){
+ const p=progressDoc(d,g,a,e);
+ return F.runTransaction(d,async tx=>{const snap=await tx.get(p);if(snap.exists()&&snap.data().status==='running'&&snap.data().token===token){tx.set(p,{status:'locked',token,updatedAt:F.serverTimestamp()});return true}return false});
+}
+async function guardedSubmit(d,g,a,e,token,answer,allowed=()=>true){
+ const {p,r}=refsFor(d,g,a,e);
+ return F.runTransaction(d,async tx=>{
+  const [ps,rs]=await Promise.all([tx.get(p),tx.get(r)]);
+  if(rs.exists())return rs.data();
+  if(!allowed()||!ps.exists()||ps.data().status!=='running'||ps.data().token!==token)throw Error('Bài đã bị khóa. Vui lòng nhờ giáo viên mở lại.');
+  tx.set(r,{answer,submittedAt:F.serverTimestamp()});
+  tx.set(p,{status:'submitted',token,updatedAt:F.serverTimestamp()});
+  return null;
+ }).then(async r=>r||(await F.getDocFromServer(refsFor(d,g,a,e).r)).data());
+}
+const pendingLocks=new Map();
+async function persistLocks(){
+ for(const [k,w] of [...pendingLocks]){
+  try{await lockAttempt(studentDb,w.groupId,w.a.id,w.enrollmentId,w.token);pendingLocks.delete(k)}
+  catch(e){if(e.code==='permission-denied')pendingLocks.delete(k);else console.warn('Progress lock pending',e.code||e.name)}
+ }
+}
+function interruptWork(w,reason){
+ if(!w||w.result)return;
+ if(w.status==='starting'){w.interrupted=true;return}
+ if(w.status!=='running')return;
+ w.status='locked';w.lockReason=reason;w.interrupted=true;
+ pendingLocks.set(w.token,w);void persistLocks();
+ if(currentWork===w&&route()==='lop-cua-toi')paint();
+}
+async function refreshWorkProgress(w){
+ const {p,r}=refsFor(studentDb,w.groupId,w.a.id,w.enrollmentId);
+ const result=await F.getDocFromServer(r);if(result.exists()){w.result=result.data();w.status='submitted';return}
+ const snap=await F.getDocFromServer(p);
+ w.status=snap.exists()?snap.data().status:'ready';w.token=snap.exists()?snap.data().token:'';
+ // A previous running attempt was abandoned (reload/new tab). Never silently restart it.
+ if(w.status==='running'){w.status='locked';w.lockReason='Phiên làm bài trước chưa kết thúc.';pendingLocks.set(w.token,w);await persistLocks()}
+}
+openWork=async function(id){
+ const [key,aid]=String(id).split('|'),t=grants.find(g=>g.key===key);if(!t||!aid)throw Error('Không tìm thấy bài.');
+ if(currentWork?.key===key&&currentWork?.a.id===aid){root.querySelector('#studentWorkPanel')?.scrollIntoView({block:'start'});return}
+ if(currentWork?.status==='running'&&!confirm('Rời bài đang làm sẽ khóa bài. Tiếp tục?'))return;
+ interruptWork(currentWork,'Đã chuyển sang bài khác.');
+ const a=await F.getDocFromServer(assignmentDoc(studentDb,t.groupId,aid));if(!a.exists())throw Error('Bài không còn được giao.');
+ const w={key,a:{id:a.id,...a.data()},groupId:t.groupId,enrollmentId:t.enrollmentId,result:null,draft:'',status:'loading'};
+ currentWork=w;paint();
+ try{await refreshWorkProgress(w);if(w.a.kind==='interactive')w.payload=await assignmentPayload(studentDb,t.groupId,aid)}catch(e){w.status='unavailable';w.error=errText(e)}
+ if(currentWork===w){paint();root.querySelector('#studentWorkPanel')?.scrollIntoView({block:'start'})}
+};
+async function startCurrentWork(){
+ const w=currentWork;if(!w||w.result||w.status!=='ready'||workClosed(w)||document.hidden)return;
+ if(!confirm('Bắt đầu làm bài? Rời trang, chuyển tab hoặc đóng bài khi chưa nộp sẽ khóa bài và cần giáo viên mở lại.'))return;
+ w.status='starting';w.interrupted=false;paint();
+ try{const r=await beginAttempt(studentDb,w.groupId,w.a.id,w.enrollmentId);Object.assign(w,r);if(w.status==='running'&&(w.interrupted||document.hidden||route()!=='lop-cua-toi'||currentWork!==w))interruptWork(w,'Đã rời trang trong lúc bắt đầu.')}
+ catch(e){w.status='unavailable';w.error=errText(e)}
+ if(currentWork===w)paint();
+}
+async function finishCurrent(w,answer){
+ if(w.status!=='running'||w.interrupted||document.hidden||route()!=='lop-cua-toi')throw Error('Bài đã bị khóa.');
+ if(!answer||answer.length>20000)throw Error('Câu trả lời không hợp lệ hoặc vượt giới hạn.');
+ const result=await guardedSubmit(studentDb,w.groupId,w.a.id,w.enrollmentId,w.token,answer,()=>w.status==='running'&&!w.interrupted&&!document.hidden&&currentWork===w);
+ w.result=result;w.status='submitted';w.draft='';pendingLocks.delete(w.token);paint();message('Đã nộp bài cho giáo viên.');
+}
+submitWork=async function(data){
+ const w=currentWork,answer=String(data.get('answer')||'').trim();
+ if(!w||w.result||!answer)throw Error('Chưa có câu trả lời hợp lệ.');
+ if(confirm('Nộp bài? Sau khi nộp sẽ không sửa được.'))await finishCurrent(w,answer);
+};
+studentWorkPanel=function(){
+ const w=currentWork;if(!w)return '';
+ const head='<section class="access-block" id="studentWorkPanel"><div class="access-top"><h2>'+html(w.a.title)+'</h2>'+btn('closeWork','Đóng bài','secondary')+'</div>';
+ if(w.result){if(w.a.kind!=='interactive')return baseStudentPanel();return head+'<div id="nm-student-interactive"></div></section>'}
+ if(workClosed(w))return head+'<p class="work-error">Bài đã hết hạn hoặc thu hồi.</p></section>';
+ if(w.status==='running'){if(w.a.kind!=='interactive')return baseStudentPanel();return head+'<p class="access-note">Đang làm bài · Không chuyển tab hoặc rời trang khi chưa nộp.</p><div id="nm-student-interactive"></div></section>'}
+ const status=w.status==='ready'&&(w.a.kind!=='interactive'||w.payload)?'<p>Hãy chuẩn bị trước khi bắt đầu. Nếu rời tab hoặc đóng bài khi chưa nộp, bài sẽ được khóa.</p>'+btn('startWork','Bắt đầu làm bài',''):w.status==='locked'||w.status==='submitted'?'<p class="work-error">Bài đã khóa hoặc phiên trước chưa hoàn thành. Liên hệ giáo viên để mở lại.</p>'+btn('refreshWork','Làm mới trạng thái','secondary'):w.status==='unavailable'?'<p class="work-error">'+html(w.error||'Chưa kết nối được.')+'</p>'+btn('refreshWork','Thử lại','secondary'):'<p role="status">Đang tải nội dung / trạng thái bài…</p>';
+ return head+status+'</section>';
+};
+function mountGuardedStudent(){
+ const host=root.querySelector('#nm-student-interactive'),w=currentWork;if(!host||!w?.payload||(!w.result&&w.status!=='running'))return;
+ let result=null;if(w.result)try{result=JSON.parse(w.result.answer)}catch{host.textContent='Không đọc được kết quả bài đã nộp.';return}
+ w.interactive=mountInteractive(host,w.payload,{state:w.interactive,result,closed:workClosed(w)||w.status!=='running',onChange:state=>{w.interactive=state;w.draft='Có câu trả lời chưa nộp'},submit:async answers=>{if(w.status!=='running'||!confirm('Nộp bài? Sau khi nộp không thể sửa.'))return false;await finishCurrent(w,JSON.stringify(answers));return true}});
+}
+paint=function(){basePaint();if(route()==='lop-cua-toi')mountGuardedStudent()};
+const resultStatus=(p)=>p?.status==='locked'?'Đã khóa':p?.status==='running'?'Đang làm / phiên chưa kết thúc':p?.status==='ready'?'Đã mở lại':'Chưa bắt đầu';
+showResults=async function(id){
+ requireAdmin();const a=assigned.find(x=>x.id===id),g=selected;if(!a)return;
+ const [rs,ps,payload]=await Promise.all([listDocs(submissionCol(db,g,id)),listDocs(progressCol(db,g,id)),a.kind==='interactive'?assignmentPayload(db,g,id):Promise.resolve(null)]);
+ if(selected!==g)return;const el=root.querySelector('#assignmentResults');if(!el)return;
+ const map=new Map(rs.map(r=>[r.id,r])),progress=new Map(ps.map(r=>[r.id,r]));
+ el.innerHTML='<h3>Kết quả · '+html(a.title)+'</h3><p>'+rs.length+' bài đã nộp · '+ps.filter(p=>p.status==='locked'&&!map.has(p.id)).length+' bài đã khóa</p>'+histories.filter(s=>s.groupId===g&&(s.active||map.has(s.id))).map(s=>{
+ const r=map.get(s.id),pr=progress.get(s.id);
+ if(!r)return '<div class="work-item"><div><strong>'+html(s.studentName)+'</strong><div class="access-meta">'+html(resultStatus(pr))+(pr?.updatedAt?' · '+html(formatDate(pr.updatedAt)):'')+'</div></div>'+(s.active&&['locked','running'].includes(pr?.status)?btn('unlockWork','Mở lại bài','secondary',id+'|'+s.id):'')+'</div>';
+ if(!payload)return '<article class="work-item"><strong>'+html(s.studentName)+'</strong><div class="access-meta">Đã nộp · '+html(formatDate(r.submittedAt))+'</div><div class="work-prompt">'+html(r.answer)+'</div></article>';
+ let answers;try{answers=JSON.parse(r.answer)}catch{return '<div class="work-item">'+html(s.studentName)+' · Dữ liệu bài nộp cần kiểm tra</div>'}
+ const score=scoreInteractive(payload,answers);
+ return '<details class="nm-unit"><summary>'+html(s.studentName)+' · '+(score.total?score.score+'/'+score.total+' điểm tự chấm':'Chờ giáo viên chấm')+(score.manual?' · Chờ chấm '+score.manual+' câu':'')+'</summary>'+payload.stations.map((st,i)=>'<h4>'+html(st.name)+'</h4>'+(st.questions||[]).map((q,j)=>{const x=questionResult(q,answers?.[i]?.[j],payload.manualAll,versionOf(payload)===2);return '<div class="nm-question"><b>'+qFmt(q.q)+'</b><p>Học sinh: '+html(answers?.[i]?.[j])+'</p><p>'+html(x.manual?'Cần giáo viên chấm':(x.correct?'Đúng':'Sai')+' · Đáp án: '+x.expected)+'</p></div>'}).join('')).join('')+'</details>';
+ }).join('');el.scrollIntoView({block:'nearest'});
+};
+async function unlockAttempt(d,g,a,e){
+ const {p,r}=refsFor(d,g,a,e);
+ await F.runTransaction(d,async tx=>{const [ps,rs]=await Promise.all([tx.get(p),tx.get(r)]);if(rs.exists())throw Error('Bài đã nộp; không thể mở lại.');if(!ps.exists()||!['running','locked'].includes(ps.data().status))throw Error('Bài không ở trạng thái cần mở lại.');tx.set(p,{status:'ready',token:crypto.randomUUID(),updatedAt:F.serverTimestamp()})});
+}
+const priorAction=doAction;
+doAction=async function(action,id){
+ if(action==='startWork')return startCurrentWork();
+ if(action==='refreshWork'){const w=currentWork;if(!w)return;await persistLocks();await refreshWorkProgress(w);if(!w.payload&&w.a.kind==='interactive')w.payload=await assignmentPayload(studentDb,w.groupId,w.a.id);w.interrupted=false;w.interactive=null;w.draft='';paint();return}
+ if(action==='unlockWork'){requireAdmin();const [aid,e]=String(id).split('|'),g=selected;if(!assigned.some(a=>a.id===aid)||!roster.some(s=>s.groupId===g&&s.id===e))throw Error('Không tìm thấy học sinh trong nhóm.');if(!confirm('Mở lại bài cho học sinh này? Học sinh bắt đầu một lượt mới; bài đã nộp vẫn giữ nguyên.'))return;await unlockAttempt(db,g,aid,e);await showResults(aid);message('Đã mở lại bài.');return}
+ if(action==='closeWork'&&currentWork?.status==='running'){if(!confirm('Đóng bài khi chưa nộp sẽ khóa bài. Tiếp tục?'))return;interruptWork(currentWork,'Đã đóng bài.');currentWork=null;paint();return}
+ if(action==='logoutStudent'&&currentWork?.status==='running'){if(!confirm('Đăng xuất sẽ khóa bài đang làm. Tiếp tục?'))return;interruptWork(currentWork,'Đã đăng xuất.');await persistLocks();currentWork=null;await A.signOut(studentAuth);grants=[];updateAccess();paint();return}
+ return priorAction(action,id)
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)interruptWork(currentWork,'Đã rời tab hoặc ứng dụng.');else void persistLocks()});
+window.addEventListener('pagehide',()=>interruptWork(currentWork,'Đã rời trang.'));
+window.addEventListener('online',()=>void persistLocks());
+window.addEventListener('mslynk:route',()=>{if(route()!=='lop-cua-toi')interruptWork(currentWork,'Đã rời trang làm bài.')});
+
 window.addEventListener('mslynk:route',renderImportedCatalog);
 window.addEventListener('mslynk:auth',()=>{importedCache.clear();renderImportedCatalog()});
 
@@ -455,7 +585,88 @@ async function auditMarking(host){
   }catch(e){r.error=errText(e)}host.textContent=JSON.stringify(report,null,2)
  }
 }
-function mountAudit(){if(!adminOK||route()!=='quan-ly'||!new URLSearchParams(location.search).has('kiem-tra')||document.getElementById('nm-admin-audit'))return;const el=document.createElement('section');el.id='nm-admin-audit';el.className='access-block';el.innerHTML='<h2>Kiểm kê toàn bộ học liệu lớp 6–9</h2><p>Chỉ đọc kho nội dung và thử giải mã tệp ảnh/audio. Không tạo hoặc sửa hồ sơ.</p><button class="access-btn" id="nm-audit-start">Bắt đầu kiểm kê</button> <button class="access-btn secondary" id="nm-audit-marking">Rà soát câu chưa tự chấm</button><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id="nm-audit-report" role="status"></pre>';root.prepend(el);el.querySelector('button').onclick=async()=>{el.querySelector('button').disabled=true;try{await curriculumAudit(el.querySelector('pre'))}catch(e){el.querySelector('pre').textContent=errText(e)}el.querySelector('button').disabled=false};el.querySelector('#nm-audit-marking').onclick=async()=>{const buttons=[...el.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{await auditMarking(el.querySelector('pre'))}catch(e){el.querySelector('pre').textContent=errText(e)}finally{buttons.forEach(b=>b.disabled=false)}};}
+async function runIntegrityQA(host){
+ requireAdmin();const out=[],tag=crypto.randomUUID(),g='nmtest-'+tag,e='nmtest-'+tag,a='nmtest-worksheet',phone='0000000000',code=randomCode(),key=await keyFor(phone,code);
+ let testApp,auth,sd,uid,setup=false;const refs=[];
+ const log=s=>{out.push(s);host.textContent=out.join('\n')};
+ const expectDenied=async(fn,label)=>{try{await fn()}catch(e){if(e.code==='permission-denied'){log('✓ '+label);return}throw e}throw Error('Quy tắc cho phép thao tác đáng lẽ phải bị từ chối: '+label)};
+ const payload={title:'Bài kiểm thử',version:1,stations:[{name:'Trạm 1',questions:[{q:'A test question',o:['yes','no'],a:'yes',type:'mc'},{q:'Write a word',a:'apple'}]}]};
+ const groupRef=doc(db,'classGroups',g),enrollRef=doc(db,'enrollments',e),ticketRef=doc(db,'tickets',key),asRef=assignmentDoc(db,g,a),chunkRef=F.doc(db,'classGroups',g,'assignments',a,'content','0000'),pRef=progressDoc(db,g,a,e),rRef=submissionDoc(db,g,a,e);
+ try{
+  testApp=appAPI.initializeApp(config,'mslynk-qa-'+tag);auth=A.getAuth(testApp);await A.setPersistence(auth,A.inMemoryPersistence);sd=F.getFirestore(testApp);
+  const exp=F.Timestamp.fromMillis(Date.now()+3600000),batch=F.writeBatch(db);
+  batch.set(groupRef,{name:'TEST tự động (không phải lớp thật)',program:'lop-6',test:true,createdAt:F.serverTimestamp()});
+  batch.set(enrollRef,{studentName:'Học sinh TEST',parentName:'Phụ huynh TEST',phone,groupId:g,program:'lop-6',active:true,currentTicket:key,code,expiresAt:exp,createdAt:F.serverTimestamp()});
+  batch.set(ticketRef,{enrollmentId:e,groupId:g,program:'lop-6',studentName:'Học sinh TEST',groupName:'TEST tự động',expiresAt:exp,usedBy:null,usedAt:null,createdAt:F.serverTimestamp()});
+  batch.set(asRef,{worksheetId:a,title:'Bài kiểm thử',source:'TEST',unit:'TEST',prompt:'Worksheet tương tác',kind:'interactive',integrityVersion:1,active:true,dueAt:exp,createdAt:F.serverTimestamp(),updatedAt:F.serverTimestamp()});
+  batch.set(chunkRef,{index:0,payload:JSON.stringify(payload)});await batch.commit();setup=true;log('✓ Nhóm, hồ sơ, mã 9 số, bài giao giả đã tạo.');
+  uid=(await A.signInAnonymously(auth)).user.uid;
+  const grantRef=F.doc(sd,'sessions',uid,'grants',key),enAccess=F.doc(sd,'sessions',uid,'enrollmentAccess',e),groupAccess=F.doc(sd,'sessions',uid,'groupAccess',g),attemptRef=doc(sd,'attempts',uid);
+  refs.push(F.doc(db,'sessions',uid,'grants',key),F.doc(db,'sessions',uid,'enrollmentAccess',e),F.doc(db,'sessions',uid,'groupAccess',g),doc(db,'attempts',uid));
+  await expectDenied(()=>F.getDocFromServer(assignmentDoc(sd,g,a)),'Học sinh chưa kích hoạt không đọc được bài');
+  await F.setDoc(attemptRef,{key,requestedAt:F.serverTimestamp()});const b=F.writeBatch(sd);b.update(doc(sd,'tickets',key),{usedBy:uid,usedAt:F.serverTimestamp()});b.set(grantRef,{createdAt:F.serverTimestamp()});await b.commit();
+  await F.setDoc(enAccess,{key});await F.setDoc(groupAccess,{key});log('✓ Kích hoạt mã một lần và cấp đúng quyền.');
+  const q=await F.getDocsFromServer(F.query(assignmentCol(sd,g),F.where('active','==',true)));if(q.docs.length!==1)throw Error('Danh sách bài giao không đúng.');
+  const read=await assignmentPayload(sd,g,a);if(read.title!==payload.title)throw Error('Nội dung bài khác.');log('✓ Học sinh đọc đúng đề được giao.');
+  const rawSubmission=()=>F.setDoc(submissionDoc(sd,g,a,e),{answer:'[]',submittedAt:F.serverTimestamp()});
+  await expectDenied(rawSubmission,'Không thể nộp trước khi bắt đầu');
+  const attempt=await beginAttempt(sd,g,a,e);if(attempt.status!=='running')throw Error('Không bắt đầu được.');log('✓ Bắt đầu lượt làm.');
+  await lockAttempt(sd,g,a,e,attempt.token);if((await F.getDocFromServer(progressDoc(sd,g,a,e))).data().status!=='locked')throw Error('Không khóa được.');
+  await expectDenied(rawSubmission,'Không thể nộp khi đã khóa');
+  await expectDenied(()=>F.setDoc(progressDoc(sd,g,a,e),{status:'ready',token:crypto.randomUUID(),updatedAt:F.serverTimestamp()}),'Học sinh không thể tự mở khóa');
+  await unlockAttempt(db,g,a,e);const next=await beginAttempt(sd,g,a,e);if(next.status!=='running'||next.token===attempt.token)throw Error('Không mở lại được.');log('✓ Giáo viên mở lại; học sinh bắt đầu lượt mới.');
+  const score=scoreInteractive(read,[['yes','apple']]);if(score.score!==2||score.total!==2)throw Error('Điểm bài giả không đúng.');
+  const result=await guardedSubmit(sd,g,a,e,next.token,JSON.stringify([['yes','apple']]));if(!result.answer)throw Error('Không có bài nộp.');log('✓ Nộp bài 2/2 điểm, trạng thái đã nộp.');
+  const saved=await F.getDocFromServer(rRef),status=await F.getDocFromServer(pRef);if(!saved.exists()||status.data().status!=='submitted')throw Error('Giáo viên chưa nhận kết quả.');
+  await expectDenied(rawSubmission,'Không thể ghi đè bài đã nộp');
+  if(scoreInteractive(read,JSON.parse(saved.data().answer)).score!==2)throw Error('Điểm giáo viên không khớp.');log('✓ Giáo viên nhận đúng bài làm và điểm.');
+ }catch(e){log('✗ Kiểm thử chưa đạt: '+errText(e));throw e}
+ finally{
+  try{if(setup){const clean=F.writeBatch(db);[rRef,pRef,chunkRef,asRef,ticketRef,enrollRef,groupRef,...refs].forEach(ref=>clean.delete(ref));await clean.commit();log('✓ Đã dọn toàn bộ dữ liệu nhóm TEST.')}}
+  catch(e){log('✗ Chưa dọn được nhóm TEST ID '+g+': '+errText(e))}
+  try{if(auth?.currentUser)await A.deleteUser(auth.currentUser);if(testApp)await appAPI.deleteApp(testApp)}catch(e){log('! Phiên xác thực giả chưa dọn được: '+errText(e))}
+ }
+}
+
+function exportCSV(rows,filename){
+ // A spreadsheet should treat question text as literal text, never as a formula.
+ const quote=v=>{const s=String(v??'');return '"'+(/^[=+@\-\t\r]/.test(s)?"'"+s:s).replace(/"/g,'""')+'"'};
+ const blob=new Blob(['\ufeff'+rows.map(r=>r.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+async function exportMissingMC(host){
+ requireAdmin();
+ const missing=[],known=new Map();
+ const values=q=>[q.a,...(Array.isArray(q.g9Answers)?q.g9Answers:[]),...(Array.isArray(q.accepted)?q.accepted:[])].filter(v=>(typeof v==='string'||typeof v==='number')&&String(v).trim());
+ const hasMedia=x=>!!(x.audio||x.image||x.images?.length||x.pic);
+ const sig=(st,q,choices)=>{
+  const question=q.q||q.question||'';if(hasMedia(st)||hasMedia(q)||String(question).replace(/^\s*\d+[.)]?\s*/,'').trim().length<6)return '';
+  return JSON.stringify([nAnswer(st.name),nAnswer(asText(st.context)),nAnswer(asText(st.tip)),nAnswer(question),nAnswer(asText(q.context)),choices.map(nAnswer).sort()]);
+ };
+ for(let n=6;n<=9;n++){
+  const program='lop-'+n,tasks=importedTasks(await readImported(program,'tasks',true),program);
+  for(const w of tasks)for(const [i,st] of w.payload.stations.entries())for(const [j,q] of (st.questions||[]).entries()){
+   const choices=q.o||q.options;if(!Array.isArray(choices)||!choices.length)continue;
+   const v=values(q),r=questionResult(q,q.a,w.payload.manualAll,versionOf(w.payload)===2),signature=sig(st,q,choices);
+   const ref={grade:n,source:w.source,unit:w.unit,title:w.title,id:w.id,station:st.name||'Trạm '+(i+1),stationNum:i+1,questionNum:j+1,question:String(q.q||q.question||''),choices:choices.map(String),context:asText(st.context)||'',media:[(st.audio||q.audio)?'Audio':'',(hasMedia(st)||hasMedia(q))&&!st.audio&&!q.audio?'Hình / media':''].filter(Boolean).join(', '),flag:w.payload.manualAll?'Cả worksheet được nguồn đánh dấu chưa tự chấm':q.manual?'Câu được nguồn đánh dấu chưa tự chấm':'Không có giá trị key'};
+   if(r.manual&&!v.length)missing.push({ref,signature});
+   if(!r.manual&&signature){const matches=choices.filter(o=>questionResult(q,o,w.payload.manualAll,versionOf(w.payload)===2).correct);if(matches.length===1){const key=nAnswer(matches[0]),m=known.get(signature)||new Map();if(!m.has(key))m.set(key,{answer:matches[0],ref:n+' / '+w.id+' / trạm '+(i+1)+' / câu '+(j+1)});known.set(signature,m)}}
+  }
+  host.textContent='Đang kiểm tra lớp '+n+' · Đã tìm '+missing.length+' câu trắc nghiệm thiếu key.';
+ }
+ const rows=[['Lớp','Nguồn / phiên bản','Unit / chuyên đề','Tên bài','ID bài','Trạm / dạng bài','STT trạm','STT câu trong trạm','Câu hỏi (nguyên văn đã nhập)','Các phương án (nguyên văn đã nhập)','Ngữ cảnh chung','Ảnh / audio','Tình trạng dữ liệu','Kết quả tìm câu trùng','Đáp án ứng viên (chưa xác nhận)','Tham chiếu câu có key']];
+ let matched=0,ambiguous=0;
+ for(const {ref:r,signature} of missing){
+  const m=signature?known.get(signature):null;let status='Không tìm thấy câu trùng đủ điều kiện trong kho bài đã chấm',answer='',reference='';
+  if(m?.size===1){const x=[...m.values()][0];matched++;status='Có câu trùng đề, ngữ cảnh và phương án trong kho tự chấm; cần xác nhận';answer=x.answer;reference=x.ref}
+  else if(m?.size>1){ambiguous++;status='Có nhiều key khác nhau cho câu tương tự; cần kiểm tra gốc'}
+  rows.push([r.grade,r.source,r.unit,r.title,r.id,r.station,r.stationNum,r.questionNum,r.question,r.choices.join(' | '),r.context,r.media,r.flag+'; trường đáp án rỗng',status,answer,reference]);
+ }
+ exportCSV(rows,'Ms_Lynk_Trac_nghiem_thieu_key.csv');
+ host.textContent=JSON.stringify({total:missing.length,byGrade:Object.fromEntries([6,7,8,9].map(n=>[n,missing.filter(x=>x.ref.grade===n).length])),matchedCandidates:matched,ambiguousCandidates:ambiguous,note:'Danh sách chỉ cho quản trị. Không thay đổi câu hỏi hoặc key gốc.'},null,2);
+}
+
+function mountAudit(){if(!adminOK||route()!=='quan-ly'||!new URLSearchParams(location.search).has('kiem-tra')||document.getElementById('nm-admin-audit'))return;const el=document.createElement('section');el.id='nm-admin-audit';el.className='access-block';el.innerHTML='<h2>Kiểm kê toàn bộ học liệu lớp 6–9</h2><p>Chỉ đọc kho nội dung và thử giải mã tệp ảnh/audio. Không tạo hoặc sửa hồ sơ.</p><button class="access-btn" id="nm-audit-start">Bắt đầu kiểm kê</button> <button class="access-btn secondary" id="nm-audit-marking">Rà soát câu chưa tự chấm</button> <button class="access-btn secondary" id="nm-audit-qa">Kiểm thử bằng dữ liệu giả</button> <button class="access-btn secondary" id="nm-audit-export">Xuất trắc nghiệm thiếu key (CSV)</button><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id="nm-audit-report" role="status"></pre>';root.prepend(el);el.querySelector('button').onclick=async()=>{el.querySelector('button').disabled=true;try{await curriculumAudit(el.querySelector('pre'))}catch(e){el.querySelector('pre').textContent=errText(e)}el.querySelector('button').disabled=false};el.querySelector('#nm-audit-marking').onclick=async()=>{const buttons=[...el.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{await auditMarking(el.querySelector('pre'))}catch(e){el.querySelector('pre').textContent=errText(e)}finally{buttons.forEach(b=>b.disabled=false)}};el.querySelector('#nm-audit-qa').onclick=async()=>{if(!confirm('Tạo nhóm TEST độc lập, kích hoạt mã giả và thử nộp bài, sau đó dọn sạch dữ liệu thử?'))return;const buttons=[...el.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{await runIntegrityQA(el.querySelector('pre'))}catch(e){console.warn('QA',e.code||e.name)}finally{buttons.forEach(b=>b.disabled=false)}};el.querySelector('#nm-audit-export').onclick=async()=>{const buttons=[...el.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{await exportMissingMC(el.querySelector('pre'))}catch(e){el.querySelector('pre').textContent=errText(e)}finally{buttons.forEach(b=>b.disabled=false)}};}
 const auditPaint=paint;paint=function(){auditPaint();mountAudit()};
 
 boot();
