@@ -715,8 +715,58 @@ function gvExpandBank(st,p,hasKey){
  return out;
 }
 function gvBankHTML(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function gvClozeNorm(v){return (String(v??'').normalize('NFKC').toLowerCase().replace(/[’‘]/g,"'").match(/[\p{L}\p{N}]+(?:'[\p{L}\p{N}]+)?/gu)||[]).join(' ');}
+function gvClozeOldRows(q){
+ if(q?.type!=='mc'||['image','images','pic','audio','wb','opwPair'].some(k=>q[k])||!Array.isArray(q.o))return null;
+ let o=[...q.o];if(o.length===3)o=['A. '+String(q.q||'').replace(/^A\s*/,''),...o];
+ if(!o.length||o.length%4||o.length>60)return null;
+ const out=[];for(let i=0;i<o.length;i+=4){const opts=o.slice(i,i+4).map(v=>String(v).replace(/\n\s*\d+\.\s*$/,'').trim());if(!opts.every((v,j)=>v.startsWith('ABCD'[j]+'. ')))return null;
+ const key=q.a&&o.length===4?String(q.a).match(/^([A-D])\.\s*/)?.[1]:'';if(q.a&&!key)return null;
+ out.push({sig:JSON.stringify(opts.map(v=>gvClozeNorm(v.slice(3)))),answer:key||''});}return out;
+}
+function gvExpandCloze(st,p){
+ if(!st||typeof st.context!=='string'||!Array.isArray(st.questions)||st.questions.length!==p.expectedCount||gvHash([st.context,st.questions])!==p.expectedSha256||['audio','image','images','pic'].some(k=>st[k])||!Array.isArray(p.clozeGroups)||!p.clozeGroups.length||p.clozeGroups.length>8)return null;
+ const groups=[],letters=['A','B','C','D'];
+ for(const [i,b] of p.clozeGroups.entries()){
+  if(!b||typeof b.passage!=='string'||b.passage.length>14000||!b.passage.trim()||!Array.isArray(b.rows)||!b.rows.length||b.rows.length>15||b.rows.some(r=>!Array.isArray(r)||r.length!==5||r.slice(0,4).some(v=>typeof v!=='string'||!v.trim()||v.length>1500)||new Set(r.slice(0,4)).size!==4||!['',...letters].includes(r[4])))return null;
+  const nums=[...b.passage.matchAll(/\((\d+)\)\s*_{6}(?!_)/g)].map(m=>Number(m[1]));if(nums.length!==b.rows.length||nums.some((n,j)=>n!==j+1)||/\(\d+\)\s*_+[ABCD]_+/.test(b.passage))return null;
+  const opts=b.rows.map(r=>r.slice(0,4).map((v,j)=>letters[j]+'. '+v));
+  const qs=b.rows.map((r,j)=>({q:'Đoạn '+(i+1)+' · Blank ('+(j+1)+')',type:'mc',o:[...letters],a:r[4],manual:!r[4],dropdown:true,gvVerified:true}));
+  const label=String(st.name||st.title||'Reading').split(' · ')[0]+' · Đoạn '+(i+1);
+  groups.push({...st,name:label,title:label,context:b.passage+'\n\n'+opts.map((o,j)=>(j+1)+'. '+o.join(' | ')).join('\n'),gvBank:{perBlank:true,passage:b.passage,options:opts},questions:qs});
+ }
+ return groups;
+}
+function gvClozePlan(workList,manualList,patches,grade){
+ const byId=new Map([...workList,...manualList].map(w=>[String(w.id||'').replace(/^nm-/,''),w]));
+ const pp=(patches||[]).filter(p=>p?.g===grade),key=x=>x.id+'|'+x.station,station=x=>byId.get(x.id)?.stations?.[x.station],valid=new Set(),used=new Set();
+ for(const p of pp.filter(x=>Array.isArray(x.clozeGroups))){
+  const base=station(p),expanded=gvExpandCloze(base,p);if(!expanded||!Array.isArray(p.dropRefs)||p.dropRefs.length>8)continue;
+  const refs=[p],cells=expanded.flatMap(s=>s.gvBank.options.map((o,j)=>({sig:JSON.stringify(o.map(v=>gvClozeNorm(v.slice(3)))),answer:s.questions[j].a}))),seen=new Set();let ok=true;
+  for(const r of p.dropRefs){const match=pp.filter(x=>key(x)===key(r)&&x.clozeDrop?.id===p.id&&x.clozeDrop?.station===p.station);if(match.length!==1){ok=false;break;}refs.push(match[0]);}
+  if(!ok||new Set(refs.map(key)).size!==refs.length||refs.some(x=>used.has(key(x))||pp.filter(y=>key(y)===key(x)).length!==1))continue;
+  for(const r of refs){const st=station(r);if(!st||st.context!==base.context||!Array.isArray(st.questions)||st.questions.length!==r.expectedCount||gvHash([st.context,st.questions])!==r.expectedSha256||['audio','image','images','pic'].some(k=>st[k])){ok=false;break;}
+   for(const q of st.questions){const old=gvClozeOldRows(q);if(!old){ok=false;break;}for(const o of old){const indexes=cells.map((c,j)=>c.sig===o.sig&&!seen.has(j)?j:-1).filter(j=>j>=0);if(indexes.length!==1||o.answer&&o.answer!==cells[indexes[0]].answer){ok=false;break;}seen.add(indexes[0]);}if(!ok)break;}if(!ok)break;
+  }
+  if(ok&&seen.size&&cells.length>=seen.size){for(const r of refs){valid.add(r);used.add(key(r));}}
+ }
+ return valid;
+}
+function gvClozeMarkup(s,values,locked,attr,feedback){
+ const b=s.gvBank,qs=s.questions,esc=gvBankHTML;if(!b?.perBlank||!Array.isArray(qs)||!Array.isArray(b.options)||b.options.length!==qs.length)return '';
+ const parts=b.passage.split(/\((\d+)\)\s*_{6}(?!_)/g);
+ const content=parts.map((t,i)=>{if(i%2===0)return esc(t).replace(/\n/g,'<br>');const j=Number(t)-1,q=qs[j],opts=b.options[j],val=String(values[j]||''),key=q.a;
+  const options=q.o.map((o,k)=>'<option value="'+esc(o)+'" '+(val===o?'selected':'')+'>'+esc(opts[k])+'</option>').join('');
+  const input='<select '+attr+'="'+j+'" aria-label="Blank '+t+'" style="vertical-align:baseline;display:inline-block;width:auto;min-width:7em;max-width:100%;min-height:44px;margin:3px 2px;font:inherit;border-radius:8px;border:1px solid #9b927d;background:#fff;color:#282520;padding:3px 5px" '+(locked?'disabled':'')+'><option value="">Chọn '+t+'</option>'+options+'</select>';
+  const msg=feedback?(key?'<span style="font-weight:700;color:'+(val===key?'#25643d':'#a52222')+'"> '+(val===key?'✓':'✗ '+esc(opts[q.o.indexOf(key)]))+'</span>':'<small> · GV chưa xác nhận</small>'):'';
+  return '<span style="display:inline-block;max-width:100%">('+t+') '+input+msg+'</span>';
+ }).join('');
+ return '<div class="gv-bank"><p style="margin:8px 0;color:#625c50;font-size:.92em">Chọn đáp án ngay trong từng chỗ trống.</p><div style="line-height:1.9;overflow-wrap:anywhere;font-size:1.05em;padding:10px 2px">'+content+'</div></div>';
+}
+
 function gvBankMarkup(s,values=[],locked=false,attr='data-q',feedback=false){
  const b=s.gvBank,qs=s.questions,allowed=['data-q','data-nm-answer','data-gv-manual-answer'];
+ if(b?.perBlank)return allowed.includes(attr)?gvClozeMarkup(s,values,locked,attr,feedback):'';
  if(!b||!allowed.includes(attr)||!Array.isArray(b.options)||b.options.length!==4||!Array.isArray(qs)||qs.length!==4||typeof b.passage!=='string')return '';
  const esc=gvBankHTML,bank=b.options.map(t=>'<div style="margin:.35rem 0;line-height:1.45">'+esc(t)+'</div>').join('');
  const parts=b.passage.split(/\(([1-4])\)\s*_{6}(?!_)/g);
@@ -732,7 +782,7 @@ function gvManualBanks(root,w){
   const station=w.stations[Number(el.dataset.gvManualBank)],qs=station?.questions;
   if(!station?.gvBank||!Array.isArray(qs))continue;
   const controls=Array.from(el.querySelectorAll('[data-gv-manual-answer]')),button=el.querySelector('[data-gv-manual-check]');
-  if(!button||controls.length!==4)continue;
+  if(!button||controls.length!==qs.length)continue;
   const refresh=()=>{button.disabled=controls.some(x=>!x.value);};
   controls.forEach(x=>x.addEventListener('change',refresh));refresh();
   button.addEventListener('click',()=>{if(button.disabled)return;const vals=controls.map(x=>x.value);el.innerHTML=gvBankMarkup(station,vals,true,'data-gv-manual-answer',true)+'<p role="status">Đã kiểm tra các chỗ trống có key xác nhận. Không lưu điểm của bài luyện này.</p>';});
@@ -740,7 +790,7 @@ function gvManualBanks(root,w){
 }
 
 function gvCorrections(workList,manualList,patches,grade) {
- const works=[...workList], manuals=[...manualList], applied=[], rejected=[], promoted=[];
+ const works=[...workList], manuals=[...manualList], applied=[], rejected=[], promoted=[], clozeReady=gvClozePlan(workList,manualList,patches,grade);
  const idOf=x=>String(x?.id||'').replace(/^nm-/,'');
  const group=new Map();
  for(const p of patches||[]){if(!p||p.g!==grade||typeof p.id!=='string'||(!['station','question'].includes(p.kind)&&(!Array.isArray(p.answers)||!p.answers.length||p.answers.length>4)))continue;if(!group.has(p.id))group.set(p.id,[]);group.get(p.id).push(p);}
@@ -756,6 +806,7 @@ function gvCorrections(workList,manualList,patches,grade) {
   for(const p of [...ps].sort((a,b)=>b.station-a.station||b.question-a.question)){
    const st=w.stations?.[p.station],qs=st?.questions,q=qs?.[p.question];
    if(p.kind==='station'){
+    if(p.clozeGroups||p.clozeDrop){if(!clozeReady.has(p)){rejected.push(keyOf(p)+' · nhóm Reading gốc không khớp');continue;}if(p.clozeDrop)w.stations.splice(p.station,1);else w.stations.splice(p.station,1,...gvExpandCloze(st,p));done.push(p);continue;}
     if(p.bankGroups){const expanded=gvExpandBank(st,p,hasKey);if(!expanded){rejected.push(keyOf(p)+' · đoạn văn hoặc ngân hàng đáp án gốc không khớp');continue;}w.stations.splice(p.station,1,...expanded);done.push(p);continue;}
     const repl=p.newQuestions,indices=Array.isArray(repl)?repl.map(x=>x.oldIndex):[];
     const simple=x=>String(x||'').replace(/[|]/g,'').replace(/\s+/g,' ').trim();
@@ -774,12 +825,13 @@ function gvCorrections(workList,manualList,patches,grade) {
    qs.splice(p.question,1,...replacements);done.push(p);
   }
   if(!done.length)continue;
-  if(isManual){
+  if(isManual&&!w.stations.length){manuals.splice(mi,1);}
+  else if(isManual){
    const all=w.stations.every(s=>s.questions?.length&&s.questions.every(q=>hasKey(q)&&!q.manual));
    if(all){w.cat='grade'+grade;w.section='unit';w.manualAll=false;w.title=String(w.title||'').replace(/\s*[·–-]?\s*Luyện tập (?:chưa chấm(?: điểm)?|· cần giáo viên chấm)/gi,'').trim()+' · Bài bổ sung';manuals.splice(mi,1);works.push(w);promoted.push(id);}
    else{manuals[mi]=w;}
   }else works[wi]=w;
-  applied.push(...done.map(p=>({id:p.id,station:p.station,question:p.question,count:p.kind==='station'?(p.bankGroups?p.bankGroups.length*4:p.newQuestions.length):p.kind==='question'?1:p.answers.length})));
+  applied.push(...done.map(p=>({id:p.id,station:p.station,question:p.question,count:p.kind==='station'?(p.clozeDrop?0:p.clozeGroups?p.clozeGroups.reduce((n,b)=>n+b.rows.length,0):p.bankGroups?p.bankGroups.length*4:p.newQuestions.length):p.kind==='question'?1:p.answers.length})));
  }
  return {works,manuals,applied,rejected,promoted};
 }
