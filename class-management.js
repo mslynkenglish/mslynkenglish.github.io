@@ -1253,6 +1253,34 @@ staffStyle.textContent=`
 @media(max-width:950px){.ms-staff-header{gap:5px}.ms-staff-header button,.ms-staff-header a{padding:8px 10px;font-size:.83rem}.staff-class-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.ms-admin .header-inner{flex-wrap:wrap;gap:8px;padding-top:9px;padding-bottom:9px}.ms-staff-header{width:100%;justify-content:flex-start}.ms-staff-header .staff-account{font-size:.76rem}.ms-staff-nav{padding:7px 0}.ms-staff-nav .wrap{flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px}.ms-staff-nav button{font-size:.83rem;padding:8px 10px;flex:none}.staff-class-grid{grid-template-columns:1fr}.ms-staff-panel .staff-create{padding:14px}.staff-group-select label{min-width:0;flex-basis:100%}.ms-staff-panel #assignmentPanel details{scroll-margin-top:200px}}
 `;
+staffStyle.textContent+=`
+/* Vertical staff task rail; no space is reserved for guests or students. */
+.ms-staff-nav{box-sizing:border-box;min-width:0;padding:14px}
+.ms-staff-nav .wrap{display:flex;flex-direction:column;align-items:stretch;flex-wrap:nowrap;gap:9px;margin:0;max-width:none;padding:0;width:100%;overflow:visible}
+.ms-staff-nav .wrap>button{width:100%;min-width:0;min-height:48px;text-align:left;white-space:normal;line-height:1.35;overflow-wrap:anywhere;padding:12px 14px}
+.ms-staff-nav .wrap>.staff-menu-toggle{display:none}
+.ms-staff-nav[hidden],.ms-staff-nav button[hidden]{display:none!important}
+@media(min-width:1000px){
+ body.ms-admin:has(> .ms-staff-nav:not([hidden])){display:grid;grid-template-columns:clamp(224px,17.5vw,264px) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+ body.ms-admin:has(> .ms-staff-nav:not([hidden]))>.site-header{grid-column:1/-1;grid-row:1;z-index:15}
+ body.ms-admin>.ms-staff-nav:not([hidden]){grid-column:1;grid-row:2;position:sticky;top:var(--staff-header-height,84px);align-self:start;min-height:calc(100vh - var(--staff-header-height,84px));max-height:calc(100vh - var(--staff-header-height,84px));min-height:calc(100dvh - var(--staff-header-height,84px));max-height:calc(100dvh - var(--staff-header-height,84px));overflow-y:auto;overscroll-behavior:contain;border-bottom:0;border-right:1px solid #cddab3;padding:18px 13px;z-index:7}
+ body.ms-admin:has(> .ms-staff-nav:not([hidden]))>#main{grid-column:2;grid-row:2;min-width:0;width:100%;max-width:1460px;margin:0 auto;align-self:start;padding-inline:clamp(18px,2.4vw,36px)}
+ body.ms-admin:has(> .ms-staff-nav:not([hidden]))>footer{grid-column:1/-1;grid-row:3}
+ .ms-staff-nav button[aria-current="page"]{box-shadow:inset 4px 0 #b57d13}
+}
+@media(max-width:999px){
+ .ms-staff-nav{padding:9px 14px;border-bottom:1px solid #cddab3}
+ .ms-staff-nav .wrap>.staff-menu-toggle{display:flex;align-items:center;justify-content:space-between;min-height:44px;font-weight:800}
+ .ms-staff-nav .staff-menu-toggle::after{content:'+';font-size:1.3em;line-height:1}
+ .ms-staff-nav.staff-menu-open .staff-menu-toggle::after{content:'−'}
+ .ms-staff-nav:not(.staff-menu-open) .wrap>[data-staff-page]{display:none!important}
+ .ms-staff-nav .wrap>button[data-staff-page]{font-size:.92rem;min-height:44px;padding:11px 14px}
+}
+@media print{
+ body.ms-admin:has(> .ms-staff-nav:not([hidden])){display:block!important;min-height:0}
+ .ms-staff-nav{display:none!important}
+ body.ms-admin>#main{width:100%!important;max-width:none!important;padding:0!important}
+}`;
 document.head.append(staffStyle);
 const staffHead=document.querySelector('.site-header');
 const staffGuestNav=staffHead.querySelector('.access-nav');
@@ -1263,10 +1291,21 @@ staffGuestNav.after(staffTop);
 const staffBar=document.createElement('nav');
 staffBar.className='ms-staff-nav';staffBar.setAttribute('aria-label','Tác vụ giáo viên');staffBar.hidden=true;
 staffBar.innerHTML='<div class="wrap">'+staffPages.map(([id,label])=>'<button type="button" data-staff-page="'+id+'">'+html(label)+'</button>').join('')+'</div>';
-staffHead.append(staffBar);
+staffHead.after(staffBar);
+staffBar.id='staffTaskMenu';
+const staffToggle=document.createElement('button');
+staffToggle.type='button';staffToggle.className='staff-menu-toggle';staffToggle.textContent='☰  Tác vụ giáo viên';
+staffToggle.setAttribute('aria-expanded','false');staffToggle.setAttribute('aria-controls','staffTaskMenu');
+staffBar.querySelector('.wrap').prepend(staffToggle);
+function staffMenuOpen(open){staffBar.classList.toggle('staff-menu-open',open);staffToggle.setAttribute('aria-expanded',String(open))}
+staffToggle.addEventListener('click',()=>staffMenuOpen(!staffBar.classList.contains('staff-menu-open')));
+staffBar.addEventListener('keydown',event=>{if(event.key==='Escape'&&staffBar.classList.contains('staff-menu-open')){staffMenuOpen(false);staffToggle.focus()}});
+function staffMeasureHeader(){document.body.style.setProperty('--staff-header-height',Math.ceil(staffHead.getBoundingClientRect().height)+'px')}
+if(typeof ResizeObserver==='function')new ResizeObserver(staffMeasureHeader).observe(staffHead);
+window.addEventListener('resize',staffMeasureHeader,{passive:true});staffMeasureHeader();
 function staffSyncNav(){
- staffTop.hidden=!adminOK;staffBar.hidden=!adminOK;staffGuestNav.hidden=adminOK;
- for(const b of staffHead.querySelectorAll('[data-staff-page]')){
+ staffTop.hidden=!adminOK;staffBar.hidden=!adminOK;staffGuestNav.hidden=adminOK;if(!adminOK)staffMenuOpen(false);staffMeasureHeader();
+ for(const b of [...staffHead.querySelectorAll('[data-staff-page]'),...staffBar.querySelectorAll('[data-staff-page]')]){
   const current=adminOK&&route()==='quan-ly'&&(b.dataset.staffPage===staffPage||staffPage==='detail'&&b.dataset.staffPage==='classes');
   if(current)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
  }
@@ -1279,6 +1318,7 @@ function staffGo(page){
  paint();window.scrollTo({top:0,behavior:'instant'});
 }
 staffHead.addEventListener('click',e=>{const b=e.target.closest('[data-staff-page]');if(b&&staffHead.contains(b))staffGo(b.dataset.staffPage)});
+staffBar.addEventListener('click',e=>{const b=e.target.closest('[data-staff-page]');if(!b||!staffBar.contains(b))return;if(window.matchMedia('(max-width:999px)').matches)staffMenuOpen(false);staffGo(b.dataset.staffPage)});
 root.addEventListener('click',e=>{const p=e.target.closest('[data-staff-page]');if(p){staffGo(p.dataset.staffPage);return}const c=e.target.closest('[data-staff-open]');if(!c||!adminOK||busy||mgLiveQA)return;const id=c.dataset.staffOpen;if(!groups.some(g=>g.id===id&&mgGroupActive(g)))return;
  staffPage='detail';run(async()=>{await doAction('mgSelect',id);if(c.dataset.staffEdit==='1'){const rename=root.querySelector('[data-form="renameGroup"]');if(rename){rename.closest('details').open=true;rename.querySelector('input').focus()}}window.scrollTo({top:0,behavior:'instant'})});
 });
