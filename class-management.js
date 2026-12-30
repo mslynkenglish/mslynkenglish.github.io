@@ -379,7 +379,7 @@ async function renderImportedCatalog(){
     const unitOf=w=>Number(w['g'+n+'Unit']||String(w.unit||'').match(/Unit\s*(\d+)/i)?.[1]||0);
     const unitTitle=u=>u===0?'Bổ trợ / Ôn tập':u===13?(titles[u-1]||'Review'):('Unit '+u+(titles[u-1]?' · '+titles[u-1]:''));
     const unitList=[...new Set([...titles.map((_,i)=>i+1),...flash.map(unitOf),...Object.keys(theory).map(Number),...Object.keys(wordform).map(Number)])].filter(x=>Number.isFinite(x)&&x>=0).sort((a,b)=>a-b);
-    const launch=(title,markup,meta=null)=>{if(meta&&!mgStudyAllowed(program))return false;mgStudyStop();const tracking=meta&&!adminOK;body.innerHTML='<button class="access-btn secondary" id="nm-back">‹ Quay lại danh sách</button><article class="nm-detail"><h2>'+html(title)+'</h2>'+markup+(tracking?'<p class="access-note" id="mg-study-note" role="status"></p>'+(meta.total?'':'<button type="button" class="access-btn secondary" id="mg-study-done">Em đã đọc xong</button>'):'')+'</article>';body.querySelector('#nm-back').onclick=display;if(tracking){mgStudyStart(program,{...meta,title},body.querySelector('#mg-study-note'));const done=body.querySelector('#mg-study-done');if(done)done.onclick=()=>{mgStudyComplete();done.disabled=true}}return true;};
+    const launch=(title,markup,meta=null)=>{if(meta&&!mgStudyAllowed(program))return false;mgStudyStop();const previousScroll=window.scrollY,previousOpenUnits=[...body.querySelectorAll('details')].map(d=>[d.querySelector('summary')?.textContent,d.open]);const tracking=meta&&!adminOK;body.innerHTML='<button class="access-btn secondary" id="nm-back">‹ Quay lại danh sách</button><article class="nm-detail"><h2>'+html(title)+'</h2>'+markup+(tracking?'<p class="access-note" id="mg-study-note" role="status"></p>'+(meta.total?'':'<button type="button" class="access-btn secondary" id="mg-study-done">Em đã đọc xong</button>'):'')+'</article>';body.querySelector('#nm-back').onclick=()=>{display();for(const d of dest.querySelectorAll('#nm-content details')){const p=previousOpenUnits.find(x=>x[0]===d.querySelector('summary')?.textContent);if(p)d.open=p[1]}requestAnimationFrame(()=>window.scrollTo(0,previousScroll));};if(tracking){mgStudyStart(program,{...meta,title},body.querySelector('#mg-study-note'));const done=body.querySelector('#mg-study-done');if(done)done.onclick=()=>{mgStudyComplete();done.disabled=true}}return true;};
     if(mode==='vocab'||mode==='grammar'){
      const entries=unitList.map(u=>{const fw=flash.filter(w=>unitOf(w)===u),buttons=mode==='vocab'?fw.map(w=>'<button class="nm-lesson" data-nm-flash="'+html(w.id)+'"><b>'+html(w.title||'Học Flashcards')+'</b><small>'+w.flash.length+' thẻ từ</small></button>').join('')+(wordform[u]?'<button class="nm-lesson" data-nm-wordform="'+u+'">Word Families · Họ từ</button>':''):(theory[u]?'<button class="nm-lesson" data-nm-theory="'+u+'">Lý thuyết và ví dụ</button>':'');return buttons?'<details class="nm-unit"><summary>'+html(unitTitle(u))+'</summary>'+buttons+'</details>':''}).join('');
      body.innerHTML=entries||'<p class="access-empty">Chưa có nội dung ở mục này.</p>';
@@ -1586,5 +1586,84 @@ const bnMsCenter=bnInstall({brand:'Cô Thùy Linh',mount:b=>{
 },blocked:()=>{if(studentProfileLocked()){message('Hãy hoàn thành bài đang làm trước khi xem thông báo.',true);return true}return false}});
 window.addEventListener('mslynk:auth',()=>bnMsCenter?.sync());
 window.addEventListener('mslynk:route',()=>bnMsCenter?.sync());
+
+
+/* Unit review and contextual Back: teacher previews never create student attempts. */
+(function(){
+'use strict';
+const unitLabel=a=>{
+ const raw=String(a.unit||'').trim(),title=String(a.title||'');
+ const m=raw.match(/\b(Unit|Review)\s*(\d+)/i)||title.match(/\b(Unit|Review)\s*(\d+)/i);
+ return m?(m[1].toLowerCase()==='review'?'Review ':'Unit ')+Number(m[2]):raw||'Chuyên đề khác';
+};
+const unitGroups=rows=>{
+ const map=new Map();
+ for(const a of rows){const label=unitLabel(a),source=String(a.source||'').trim(),key=source+'|'+label;if(!map.has(key))map.set(key,{key,label,source,rows:[]});map.get(key).rows.push(a);}
+ return [...map.values()].sort((a,b)=>(a.source+' '+a.label).localeCompare(b.source+' '+b.label,'vi',{numeric:true})).map(u=>({...u,rows:[...u.rows].sort((a,b)=>String(a.title).localeCompare(String(b.title),'vi',{numeric:true}))}));
+};
+const mayReview=gid=>!!(adminOK&&adminAuth?.currentUser&&route()==='quan-ly'&&selected===gid&&groups.some(g=>g.id===gid&&mgGroupActive(g)));
+const groupMarkup=g=>mayReview(g.id)?'<section class="access-block" id="ms-unit-review-groups"><h2>Xem bài đã giao theo Unit</h2><p class="access-note">Xem trước nội dung cả Unit, không cần nhập tên hay lớp.</p>'+ (unitGroups(assigned).map(u=>'<div class="work-item"><div><strong>'+html(u.label)+'</strong><div class="access-meta">'+html(u.source||'Bài tập')+' · '+u.rows.length+' bài</div></div><button type="button" class="access-btn" data-ms-unit-review="'+html(u.rows[0].id)+'">Xem cả '+html(u.label)+'</button></div>').join('')||'<p class="access-empty">Chưa có bài được giao.</p>')+'</section>':'';
+const previousDetail=staffDetail;staffDetail=function(g){return previousDetail(g)+groupMarkup(g);};
+const previousResults=staffResults;staffResults=function(g){return groupMarkup(g)+previousResults(g);};
+const previousAssignment=assignmentPanel;assignmentPanel=function(g){return groupMarkup(g)+previousAssignment(g);};
+let dialog=null,review=null,serial=0;
+const make=(name,cls,text)=>{const e=document.createElement(name);if(cls)e.className=cls;if(text)e.textContent=text;return e;};
+function closeReview(){serial++;review=null;if(dialog){if(dialog.open)dialog.close();dialog.remove();dialog=null;}}
+function validReview(r){return r&&review===r&&r.uid===adminAuth?.currentUser?.uid&&mayReview(r.gid)&&dialog?.open;}
+function reviewButton(text,fn,secondary=true){const b=make('button','access-btn'+(secondary?' secondary':''),text);b.type='button';b.onclick=fn;return b;}
+async function showReview(aid){
+ const r=review;if(!validReview(r))return closeReview();
+ const a=r.rows.find(x=>x.id===aid);if(!a)return;
+ const token=++serial;
+ dialog.replaceChildren();
+ const top=make('div','access-top');top.style.cssText='position:sticky;top:0;background:#fffdf2;padding:10px 0;z-index:3;flex-wrap:wrap;gap:10px';
+ top.append(reviewButton('‹ Quay lại trang trước',closeReview),make('h2','',r.label+' · '+r.rows.length+' bài đã giao'));
+ dialog.append(top,make('p','access-note','Xem trước dành cho giáo viên · Không tạo kết quả học sinh.'));
+ const controls=make('div','access-actions');controls.style.flexWrap='wrap';
+ const idx=r.rows.indexOf(a),prev=reviewButton('‹ Bài trước',()=>void showReview(r.rows[idx-1]?.id)),next=reviewButton('Bài tiếp theo ›',()=>void showReview(r.rows[idx+1]?.id));
+ prev.disabled=idx===0;next.disabled=idx===r.rows.length-1;
+ const select=make('select');select.setAttribute('aria-label','Chọn bài trong Unit');select.style.cssText='flex:1;min-width:0;max-width:100%;padding:9px;border:1px solid #d7d4bd;border-radius:8px';
+ r.rows.forEach((x,i)=>{const opt=make('option','',(i+1)+'. '+x.title+(x.active?'':' (đã thu hồi)'));opt.value=x.id;opt.selected=x.id===aid;select.append(opt)});
+ select.onchange=()=>void showReview(select.value);controls.append(prev,select,next);dialog.append(controls);
+ const title=make('h3','',a.title),host=make('div','nm-detail','Đang tải bài tập…');dialog.append(title,host);dialog.scrollTop=0;
+ try{
+  if(a.kind==='interactive'){
+   const payload=await assignmentPayload(db,r.gid,a.id);
+   if(!validReview(r)||token!==serial)return;
+   mountInteractive(host,payload,{preview:true});
+  }else{if(validReview(r)&&token===serial){host.className='work-prompt';host.textContent=a.prompt||'Chưa có nội dung đề bài.';}}
+ }catch(e){if(validReview(r)&&token===serial)host.textContent='Không tải được phiếu: '+errText(e);}
+}
+function openReview(aid){
+ const gid=selected;if(!mayReview(gid))return;
+ const u=unitGroups(assigned).find(x=>x.rows.some(a=>a.id===aid));if(!u)return;
+ closeReview();review={...u,gid,uid:adminAuth.currentUser.uid};
+ dialog=document.createElement('dialog');dialog.setAttribute('aria-label','Xem bài đã giao theo Unit');dialog.style.cssText='box-sizing:border-box;width:min(1100px,96vw);max-width:96vw;max-height:92vh;overflow:auto;padding:18px;border:1px solid #d9d3a0;border-radius:18px;background:#fffdf2;color:#48280e';
+ dialog.addEventListener('close',()=>{if(dialog&&!dialog.open)closeReview()});document.body.append(dialog);dialog.showModal();void showReview(aid);
+}
+root.addEventListener('click',e=>{const b=e.target.closest('[data-ms-unit-review]');if(b){e.preventDefault();openReview(b.dataset.msUnitReview);}});
+const previousPaint=paint;paint=function(){if(review&&!validReview(review))closeReview();return previousPaint();};
+window.addEventListener('mslynk:auth',()=>{if(review&&!validReview(review))closeReview()});
+window.addEventListener('mslynk:route',()=>{if(review&&!validReview(review))closeReview()});
+window.addEventListener('hashchange',()=>{if(review&&!validReview(review))closeReview()});
+const stuList=studentAssignmentList;studentAssignmentList=function(t){
+ const as=studentWork.get(t.groupId)||[];if(!as.length)return stuList(t);
+ return '<div class="work-student-list"><h3>Bài được giao</h3>'+unitGroups(as).map(u=>'<details class="ms-student-unit" data-ms-unit="'+html(u.key)+'" open><summary><strong>'+html(u.label)+'</strong> · '+html(u.source)+' · '+u.rows.length+' bài</summary>'+u.rows.map(a=>'<div class="work-item"><div><strong>'+html(a.title)+'</strong><div class="access-meta">'+html(a.unit)+' · Hạn: '+html(formatDate(a.dueAt))+'</div></div>'+btn("openWork",a.dueAt?.toMillis?.()<=Date.now()?"Xem trạng thái":"Làm bài","secondary",t.key+"|"+a.id)+'</div>').join('')+'</details>').join('')+'</div>';
+};
+let studentBack=null;
+const previousOpen=openWork;openWork=async function(id){
+ const before=currentWork,profile=activeStudentProfile();
+ const ctx={id:String(id),profile:profile?.enrollmentId,uid:studentAuth?.currentUser?.uid,y:window.scrollY,open:[...root.querySelectorAll('details[data-ms-unit]')].map(d=>[d.dataset.msUnit,d.open])};
+ const r=await previousOpen(id);if(currentWork&&currentWork!==before&&currentWork.key+'|'+currentWork.a.id===ctx.id)studentBack=ctx;return r;
+};
+const previousPanel=studentWorkPanel;studentWorkPanel=function(){return previousPanel().replace(/(data-action="closeWork"[^>]*>)Đóng bài/g,'$1‹ Quay lại trang trước');};
+const previousAction=doAction;doAction=async function(action,id){
+ if(action!=='closeWork')return previousAction(action,id);
+ const ctx=studentBack,w=currentWork;const ret=await previousAction(action,id);
+ if(w&&!currentWork&&ctx&&ctx.uid===studentAuth?.currentUser?.uid&&ctx.profile===activeStudentProfile()?.enrollmentId){
+  studentBack=null;requestAnimationFrame(()=>{if(route()!=='lop-cua-toi'||currentWork)return;for(const d of root.querySelectorAll('details[data-ms-unit]')){const p=ctx.open.find(x=>x[0]===d.dataset.msUnit);if(p)d.open=p[1];}const b=[...root.querySelectorAll('[data-action="openWork"]')].find(b=>b.dataset.id===ctx.id);if(b?.closest('details'))b.closest('details').open=true;window.scrollTo(0,ctx.y);});
+ }return ret;
+};
+})();
 
 boot();
