@@ -1212,6 +1212,140 @@ mountAudit=function(){
  button.onclick=async()=>{if(!confirm('Chạy thử bằng 3 lớp/hồ sơ giả, sau đó tự dọn. Không thay đổi lớp, học sinh, bài đã giao hoặc điểm thật. Tiếp tục?'))return;const bs=[...el.querySelectorAll('button')];bs.forEach(b=>b.disabled=true);try{await mgRunLiveQA(el.querySelector('pre'))}finally{bs.forEach(b=>b.disabled=false)}};
 };
 
+// Staff workspace: separate navigation and views, using existing authenticated operations.
+const staffPages=[
+ ['classes','Lớp học'],['results','Kết quả lớp'],['report','Báo cáo Unit & nhắc hạn'],
+ ['study','Quản lý học tập'],['builder','+ Tạo phiếu'],['teachers','Quản lý giáo viên']
+];
+const staffTitles={classes:'Quản lý lớp học',detail:'Quản lý lớp',results:'Kết quả lớp',report:'Báo cáo Unit & nhắc hạn',study:'Quản lý học tập',builder:'Tạo phiếu bài tập',teachers:'Quản lý giáo viên',materials:'Quản lý học liệu'};
+let staffPage='classes';
+const staffStyle=document.createElement('style');
+staffStyle.textContent=`
+.ms-admin .site-header{background:#ffdc42}
+.ms-staff-header{display:flex;align-items:center;gap:10px;justify-content:flex-end;flex-wrap:wrap}
+.ms-staff-nav{background:#f1f5e2;border-bottom:1px solid #cddab3;padding:10px 0}
+.ms-staff-nav .wrap{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.ms-staff-nav button,.ms-staff-header button,.ms-staff-header a{border:1px solid #d2d9be;border-radius:11px;background:#fffdf7;padding:11px 15px;font-weight:800;color:#39551c;cursor:pointer;text-decoration:none;white-space:nowrap;box-shadow:none}
+.ms-staff-nav button[aria-current="page"],.ms-staff-header button[aria-current="page"]{background:#fff1aa;border-color:#cc9d13;color:#542b12;box-shadow:inset 0 -3px #b57d13}
+.ms-staff-header .staff-account{background:#fff7d1;color:#542b12;text-align:left;border-radius:12px;border:1px solid #efd06c;line-height:1.35;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.staff-account small{display:block;font-weight:600;font-size:.75rem}
+#accessView .ms-staff-panel{max-width:none}
+.ms-staff-panel .access-top h1{margin:0;font-size:clamp(1.65rem,3vw,2.25rem)}
+.ms-staff-panel .access-status:empty{display:none}
+.ms-staff-panel .staff-create{padding:20px 24px}
+.staff-create .access-form{margin-top:12px}
+.staff-class-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:16px 0}
+.staff-class-card{background:#fffef9;border:1px solid #e3d4af;border-radius:15px;padding:16px;min-width:0;box-shadow:0 4px 13px #7c59100a}
+.staff-class-card h3{margin:10px 0 4px;font-size:1.15rem;overflow-wrap:anywhere;color:#542b12}
+.staff-class-card p{margin:6px 0;color:#665941}
+.staff-class-card .staff-count{color:#375810;font-size:1.06rem;font-weight:850;margin:9px 0 12px}
+.staff-class-card .staff-open{width:100%;margin:0 0 8px}
+.staff-class-card .access-actions{gap:6px}
+.staff-class-card .access-btn{font-size:.9rem}
+.staff-shortcuts{display:flex;gap:9px;flex-wrap:wrap;margin:12px 0}
+.staff-programs{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:12px 0}
+.staff-programs a{display:block;color:#385717;background:#f6f8eb;text-decoration:none;border:1px solid #d8dfbe;border-radius:10px;padding:12px;font-weight:750;text-align:center}
+.staff-group-select{display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+.staff-group-select label{flex:1;min-width:220px}
+.staff-group-select .access-select{width:100%}
+#gv-repair-panel{margin:16px 0}
+.ms-staff-panel #assignmentPanel details{scroll-margin-top:145px}
+@media(max-width:950px){.ms-staff-header{gap:5px}.ms-staff-header button,.ms-staff-header a{padding:8px 10px;font-size:.83rem}.staff-class-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.ms-admin .header-inner{flex-wrap:wrap;gap:8px;padding-top:9px;padding-bottom:9px}.ms-staff-header{width:100%;justify-content:flex-start}.ms-staff-header .staff-account{font-size:.76rem}.ms-staff-nav{padding:7px 0}.ms-staff-nav .wrap{flex-wrap:nowrap;overflow-x:auto;padding-bottom:3px}.ms-staff-nav button{font-size:.83rem;padding:8px 10px;flex:none}.staff-class-grid{grid-template-columns:1fr}.ms-staff-panel .staff-create{padding:14px}.staff-group-select label{min-width:0;flex-basis:100%}.ms-staff-panel #assignmentPanel details{scroll-margin-top:200px}}
+`;
+document.head.append(staffStyle);
+const staffHead=document.querySelector('.site-header');
+const staffGuestNav=staffHead.querySelector('.access-nav');
+const staffTop=document.createElement('nav');
+staffTop.className='ms-staff-header';staffTop.setAttribute('aria-label','Điều hướng quản trị');staffTop.hidden=true;
+staffTop.innerHTML='<button type="button" data-staff-page="materials">Phiếu bài tập</button><button type="button" data-staff-page="results">Kết quả</button><button type="button" data-staff-page="report">Báo cáo chi tiết</button><button type="button" data-staff-page="teachers" class="staff-account">Quản trị viên Ms Lynk<small>'+html(ADMIN)+' ▾</small></button>';
+staffGuestNav.after(staffTop);
+const staffBar=document.createElement('nav');
+staffBar.className='ms-staff-nav';staffBar.setAttribute('aria-label','Tác vụ giáo viên');staffBar.hidden=true;
+staffBar.innerHTML='<div class="wrap">'+staffPages.map(([id,label])=>'<button type="button" data-staff-page="'+id+'">'+html(label)+'</button>').join('')+'</div>';
+staffHead.append(staffBar);
+function staffSyncNav(){
+ staffTop.hidden=!adminOK;staffBar.hidden=!adminOK;staffGuestNav.hidden=adminOK;
+ for(const b of staffHead.querySelectorAll('[data-staff-page]')){
+  const current=adminOK&&route()==='quan-ly'&&(b.dataset.staffPage===staffPage||staffPage==='detail'&&b.dataset.staffPage==='classes');
+  if(current)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
+ }
+}
+const staffAction=(page,label,cls='secondary')=>'<button type="button" class="access-btn '+cls+'" data-staff-page="'+page+'">'+html(label)+'</button>';
+function staffGo(page){
+ if(!adminOK||busy||mgLiveQA||!Object.hasOwn(staffTitles,page))return;
+ staffPage=page;editId='';libraryEdit='';mgResetFilters();
+ if(route()!=='quan-ly'){location.hash='quan-ly';return}
+ paint();window.scrollTo({top:0,behavior:'instant'});
+}
+staffHead.addEventListener('click',e=>{const b=e.target.closest('[data-staff-page]');if(b&&staffHead.contains(b))staffGo(b.dataset.staffPage)});
+root.addEventListener('click',e=>{const p=e.target.closest('[data-staff-page]');if(p){staffGo(p.dataset.staffPage);return}const c=e.target.closest('[data-staff-open]');if(!c||!adminOK||busy||mgLiveQA)return;const id=c.dataset.staffOpen;if(!groups.some(g=>g.id===id&&mgGroupActive(g)))return;
+ staffPage='detail';run(async()=>{await doAction('mgSelect',id);if(c.dataset.staffEdit==='1'){const rename=root.querySelector('[data-form="renameGroup"]');if(rename){rename.closest('details').open=true;rename.querySelector('input').focus()}}window.scrollTo({top:0,behavior:'instant'})});
+});
+function staffClassSelector(label='Chọn lớp học'){
+ const live=groups.filter(mgGroupActive);
+ return '<section class="access-block"><div class="staff-group-select"><label>'+html(label)+'<select id="groupSelect" class="access-select">'+live.map(g=>'<option value="'+html(g.id)+'" '+(g.id===selected?'selected':'')+'>'+html(programName(g.program)+' · '+g.name)+'</option>').join('')+'</select></label>'+staffAction('classes','Danh sách lớp')+'</div></section>';
+}
+function staffClassList(){
+ const live=groups.filter(mgGroupActive),arch=groups.filter(g=>!mgGroupActive(g));
+ const cards=live.map(g=>{const rr=mgGroupRows(g.id);return '<article class="staff-class-card"><span class="access-tag">'+html(programName(g.program))+'</span><h3>'+html(g.name)+'</h3><p class="access-meta">Đang hoạt động · 1 quản trị viên</p><p class="staff-count">'+rr.length+' học sinh · '+rr.filter(s=>s.active).length+' đang học</p><button type="button" class="access-btn secondary staff-open" data-staff-open="'+html(g.id)+'">Mở lớp</button><div class="access-actions"><button type="button" class="access-btn secondary" data-staff-open="'+html(g.id)+'" data-staff-edit="1">Sửa tên</button>'+btn('mgArchiveGroup','Lưu trữ','danger',g.id)+'</div></article>'}).join('');
+ return '<section class="access-block staff-create"><h2>Tạo lớp mới</h2><form class="access-form" data-form="group"><label>Tên lớp<input name="name" placeholder="VD: Lớp 6A" required maxlength="80"></label><label>Chương trình<select name="program">'+options(programs,'lop-6')+'</select></label><div class="full"><button type="submit" class="access-btn">+ Tạo lớp</button></div></form></section><div class="access-top"><h2>Danh sách lớp học</h2><span class="access-tag">'+live.length+' lớp đang hoạt động</span></div><div class="staff-class-grid">'+(cards||'<p>Chưa có lớp. Tạo lớp mới ở trên.</p>')+'</div>'+(arch.length?'<section class="access-block"><details><summary>Lớp đã lưu trữ ('+arch.length+')</summary>'+arch.map(g=>'<div class="work-item"><strong>'+html(g.name)+'</strong>'+btn('mgRestoreGroup','Khôi phục lớp','secondary',g.id)+'</div>').join('')+'</details></section>':'');
+}
+function staffReportPanel(g){
+ return '<section class="access-block" id="mg-report"><div class="access-top"><div><h2>Báo cáo bài đã giao</h2><p class="access-note">Theo từng học sinh: bài đã nộp, chưa nộp, quá hạn, bị khóa và điểm.</p></div>'+btn('mgReport','Xem báo cáo','',g.id)+'</div><div id="mg-report-body"></div><div id="assignmentResults"></div></section>';
+}
+function staffStudyPanel(g){
+ return '<section class="access-block"><div class="access-top"><div><h2>Nhật ký tự học từ vựng &amp; ngữ pháp</h2><p class="access-note">Lượt học, thời gian hiển thị, lần học gần nhất và thẻ đã xem.</p></div>'+(mgV2?btn('mgStudyReport','Xem nhật ký','',g.id):'<span class="access-tag inactive">Chờ kết nối Rules</span>')+'</div><div id="mg-study-report-body"></div></section>';
+}
+function staffDetail(g){
+ return '<section class="access-block"><div class="access-top"><div><h2>'+html(g.name)+'</h2><p class="access-note">'+html(programName(g.program))+' · '+mgGroupRows(g.id).length+' học sinh</p></div>'+staffAction('classes','← Danh sách lớp')+'</div><div class="staff-shortcuts">'+staffAction('builder','Giao bài / tạo phiếu','')+staffAction('materials','Quản lý học liệu')+staffAction('results','Kết quả lớp')+staffAction('report','Báo cáo & nhắc hạn')+staffAction('study','Quản lý học tập')+'</div><div class="access-actions">'+btn('mgCopyLink','Sao chép link lớp','secondary',g.id)+btn('mgCopyClass','Sao chép thông báo Zalo','secondary',g.id)+btn('mgArchiveGroup','Lưu trữ lớp','danger',g.id)+'</div><details><summary>Sửa tên nhóm lớp</summary><form class="access-form" data-form="renameGroup"><label>Tên mới<input name="name" maxlength="80" required value="'+html(g.name)+'"></label><div><button class="access-btn" type="submit">Lưu tên nhóm</button></div></form></details></section>'+mgRosterMarkup(g)+(!mgV2?'<p class="access-note">Nhật ký tự học và mã chung đang chờ kết nối Rules.</p>':'');
+}
+function staffResults(g){
+ const list=assigned.map(a=>'<article class="work-item"><div><strong>'+html(a.title)+'</strong><div class="access-meta">'+html(a.source||'')+' · '+html(a.unit||'')+' · Hạn '+html(formatDate(a.dueAt))+'</div><span class="access-tag">'+html(workState(a))+'</span></div>'+btn('viewResults','Xem kết quả','secondary',a.id)+'</article>').join('');
+ return '<section class="access-block"><h2>Bài tập đã giao · '+html(g.name)+'</h2>'+(assignmentError?'<p class="work-error">'+html(assignmentError)+'</p>':'')+'<div class="work-list">'+(list||'<p class="access-empty">Lớp chưa có bài được giao.</p>')+'</div><div id="assignmentResults" aria-live="polite"></div></section>';
+}
+function staffTeachers(){
+ return '<section class="access-block"><h2>Tài khoản giáo viên</h2><div class="access-profile"><div><strong>Ms Lynk</strong><div class="access-meta">'+html(ADMIN)+'</div><span class="access-tag">Quản trị viên · Toàn quyền quản lý</span></div></div><p>Website này sử dụng một tài khoản giáo viên kiêm quản trị. Không cần bổ nhiệm thêm giáo viên theo lớp.</p><div class="access-actions">'+btn('passwordReset','Đặt/đổi mật khẩu qua email','secondary')+btn('logoutAdmin','Đăng xuất','secondary')+'</div></section>';
+}
+function staffMaterials(){
+ return '<section class="access-block"><div class="access-top"><h2>Thư viện chương trình</h2><a class="access-link secondary" href="#">Mở thư viện</a></div><div class="staff-programs">'+programs.map(p=>'<a href="#'+html(p.id)+'">'+html(p.name)+'</a>').join('')+'</div><p class="access-note">Mở chương trình để xem từ vựng, ngữ pháp và worksheet. Chọn lớp bên dưới để quản lý phiếu và giao bài.</p></section>';
+}
+const staffOldPaintAdmin=paintAdmin;
+paintAdmin=function(){
+ if(!adminOK)return staffOldPaintAdmin();
+ const g=groups.find(x=>x.id===selected&&mgGroupActive(x));
+ if(staffPage==='detail'&&!g&&fetched)staffPage='classes';
+ let content='';
+ if(staffPage==='teachers')content=staffTeachers();
+ else if(!fetched)content='<div class="access-empty">Đang tải nhóm lớp…</div>';
+ else if(staffPage==='classes')content=staffClassList();
+ else if(staffPage==='detail')content=staffDetail(g);
+ else {
+  if(staffPage==='materials')content+=staffMaterials();
+  content+=staffClassSelector(staffPage==='materials'||staffPage==='builder'?'Lớp / chương trình áp dụng':'Chọn lớp học');
+  if(!g)content+='<p class="access-empty">Tạo hoặc khôi phục lớp trước khi sử dụng chức năng này.</p>';
+  else if(staffPage==='results')content+=staffResults(g);
+  else if(staffPage==='report')content+=staffReportPanel(g);
+  else if(staffPage==='study')content+=staffStudyPanel(g)+staffReportPanel(g);
+  else content+=assignmentPanel(g);
+ }
+ const extras=staffPage==='classes'?staffAction('materials','Quản lý học liệu')+staffAction('teachers','Quản lý giáo viên',''):'';
+ root.innerHTML='<div class="access-panel ms-staff-panel"><div class="access-top"><div><h1>'+html(staffTitles[staffPage])+'</h1><p class="access-note">'+(staffPage==='classes'?'Tạo lớp, mở lớp và quản lý học sinh.':'Quản trị viên · Ms Lynk')+'</p></div><div class="access-actions">'+btn('refreshAdmin','↻ Làm mới','secondary')+extras+'</div></div><p class="access-status" role="status" aria-live="polite"></p>'+content+'</div>';
+ if(staffPage==='detail')mgApplySearch();
+ if(staffPage==='builder'){const f=root.querySelector('[data-form="saveWorksheet"]');if(f)f.closest('details').open=true}
+};
+const staffPaint=paint;
+paint=function(){
+ staffPaint();
+ if(adminOK&&route()==='quan-ly'){
+  const gv=root.querySelector('#gv-repair-panel'),panel=root.querySelector('.ms-staff-panel');
+  if(gv&&panel){if(staffPage==='materials')panel.append(gv);else gv.remove()}
+  if(staffPage==='materials'&&libraryEdit){const f=root.querySelector('[data-form="saveWorksheet"]');if(f)f.closest('details').open=true}
+ }
+ staffSyncNav();
+};
+window.addEventListener('mslynk:auth',staffSyncNav);
+window.addEventListener('mslynk:route',staffSyncNav);
+staffSyncNav();
+
 boot();
-
-
