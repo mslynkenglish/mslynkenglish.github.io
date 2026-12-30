@@ -1025,7 +1025,7 @@ async function mgSharedIssue(id){
 }
 function mgInviteMessage(studentName,classNames,phone,code,expiresAt){
  return [
-  'Ms Lynk’s English Class xin trân trọng gửi mã e-learning cho:',
+  'Học tiếng Anh cùng cô Thùy Linh xin trân trọng gửi mã e-learning:',
   'Học sinh: '+mgName(studentName),
   (classNames.length>1?'Các lớp: ':'Lớp: ')+classNames.join(', '),
   'Số Zalo đăng ký: '+phone,
