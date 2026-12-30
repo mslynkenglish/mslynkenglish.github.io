@@ -242,7 +242,7 @@ async function doAction(action,id){switch(action){
  case "issue":await issueCode(id);break;
  case "revoke":await revoke(id);break;
  case "remove":await revoke(id,true);break;
- case "copy":{requireAdmin();let s=roster.find(r=>r.id===id),t=tickets.get(s?.currentTicket);if(!t||t.usedBy||t.expiresAt.toMillis()<Date.now())throw Error("Mã không còn dùng được.");let txt="Ms Lynk’s English Class\nHọc sinh: "+s.studentName+"\nNhóm lớp: "+(groups.find(g=>g.id===s.groupId)?.name||t.groupName)+"\nSố Zalo: "+s.phone+"\nMã truy cập: "+s.code+"\nHạn dùng: "+formatDate(t.expiresAt)+"\nhttps://mslynkenglish.github.io/#lop-cua-toi";try{await navigator.clipboard.writeText(txt);message("Đã sao chép thông tin gửi phụ huynh.");}catch{message("Trình duyệt không cho sao chép tự động. Mã: "+s.code);}break;}
+ case "copy":{requireAdmin();const s=roster.find(r=>r.id===id),t=tickets.get(s?.currentTicket);if(!s||!t||t.usedBy||t.expiresAt.toMillis()<=Date.now())throw Error("Mã không còn dùng được.");await mgCopy(mgInviteMessage(s.studentName,[groups.find(g=>g.id===s.groupId)?.name||t.groupName||'Lớp học'],s.phone,s.code,t.expiresAt),'thông tin gửi phụ huynh');break;}
  }}
 async function run(fn){if(busy)return;busy=true;const buttons=[...root.querySelectorAll("button:not(:disabled)")];buttons.forEach(b=>b.disabled=true);message("Đang xử lý…");try{await fn();}catch(e){message(errText(e),true);}finally{busy=false;buttons.forEach(b=>{if(b.isConnected)b.disabled=false});}}
 root.addEventListener("submit",e=>{e.preventDefault();const form=e.target;if(!form.dataset.form)return;const data=new FormData(form),type=form.dataset.form;run(()=>type==="activate"?activate(data):type==="passwordLogin"?passwordLogin(data):type==="passwordSetup"?passwordSetup(data):type==="group"?addGroup(data):type==="renameGroup"?renameGroup(data):type==="saveWorksheet"?saveWorksheet(data):type==="assign"?assignWorks(data):type==="updateAssignment"?updateAssigned(form.dataset.id,data):type==="submitWork"?submitWork(data):saveStudent(data,type==="edit"));});
@@ -1023,6 +1023,18 @@ async function mgSharedIssue(id){
  if(!created)throw Error('Chưa tạo được mã chung, hãy thử lại.');
  await refreshAdmin(false);message('Đã cấp mã chung 9 số cho '+linked.length+' lớp. Mã cũ của các lớp đó đã được thu hồi.');
 }
+function mgInviteMessage(studentName,classNames,phone,code,expiresAt){
+ return [
+  'Ms Lynk’s English Class',
+  'Học sinh: '+mgName(studentName),
+  (classNames.length>1?'Các lớp: ':'Lớp: ')+classNames.join(', '),
+  'Số Zalo đăng ký: '+phone,
+  'Mã kích hoạt dùng một lần: '+code,
+  'Hạn kích hoạt: '+formatDate(expiresAt),
+  '',
+  'Vào https://mslynkenglish.github.io và chọn Học sinh / phụ huynh. Không chia sẻ mã. Sau khi kích hoạt hãy duy trì đăng nhập; đổi thiết bị cần được giáo viên cấp mã mới.'
+ ].join('\n');
+}
 async function mgCopyCode(id){
  requireAdmin();const s=histories.find(x=>x.id===id&&x.groupId===selected&&x.active),t=tickets.get(s?.currentTicket);
  if(!s||!t||t.usedBy||t.expiresAt?.toMillis?.()<=Date.now())throw Error('Mã không còn chờ kích hoạt.');
@@ -1030,7 +1042,7 @@ async function mgCopyCode(id){
  const linked=histories.filter(x=>x.active&&mgVisible(x)&&tickets.get(x.currentTicket)?.sharedKey===t.sharedKey);
  const alias=await F.getDocFromServer(doc(db,'sharedInvites',t.sharedKey));
  if(!alias.exists()||alias.data().usedBy)throw Error('Mã chung đã kích hoạt. Nếu cần thêm thiết bị, cô cấp mã mới.');
- await mgCopy('Ms Lynk’s English Class\nHọc sinh: '+mgName(s.studentName)+'\nCác lớp: '+linked.map(x=>groups.find(g=>g.id===x.groupId)?.name||'Lớp học').join(', ')+'\nSố Zalo: '+s.phone+'\nMã truy cập chung: '+s.code+'\nHạn: '+formatDate(t.expiresAt)+'\nhttps://mslynkenglish.github.io/#lop-cua-toi','mã chung');return true;
+ await mgCopy(mgInviteMessage(s.studentName,linked.map(x=>groups.find(g=>g.id===x.groupId)?.name||'Lớp học'),s.phone,s.code,t.expiresAt),'mã chung');return true;
 }
 const mgTicketCommit=async(uid,key,d=studentDb)=>{const batch=F.writeBatch(d);batch.update(doc(d,'tickets',key),{usedBy:uid,usedAt:F.serverTimestamp()});batch.set(F.doc(d,'sessions',uid,'grants',key),{createdAt:F.serverTimestamp()});await batch.commit()};
 const mgDenied=e=>['permission-denied','not-found'].includes(e?.code);
