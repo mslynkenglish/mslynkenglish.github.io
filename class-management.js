@@ -187,7 +187,7 @@ async function refreshAdmin(seed=true){if(!adminOK||loadingAdmin)return;loadingA
   let g=await getAll(db,"classGroups");
   if(seed){const missing=programs.filter(p=>!g.some(x=>x.id===p.id));if(missing.length){await F.runTransaction(db,async tx=>{const refs=missing.map(p=>doc(db,"classGroups",p.id)), snapshots=await Promise.all(refs.map(r=>tx.get(r)));snapshots.forEach((snap,i)=>{if(!snap.exists())tx.set(refs[i],{name:missing[i].name,program:missing[i].id,createdAt:F.serverTimestamp()});});});g=await getAll(db,"classGroups");}}
   const [r,ts]=await Promise.all([getAll(db,"enrollments"),getAll(db,"tickets")]);if(epoch!==adminEpoch||!adminOK)return;
-  groups=g.sort((a,b)=>programs.findIndex(p=>p.id===a.program)-programs.findIndex(p=>p.id===b.program)||a.name.localeCompare(b.name,"vi"));histories=r;roster=r.filter(s=>s.active===true).sort((a,b)=>a.studentName.localeCompare(b.studentName,"vi"));tickets=new Map(ts.map(t=>[t.id,t]));if(!groups.some(g=>g.id===selected&&!g.archived))selected=groups.find(g=>!g.archived)?.id||"";await loadLibrary();if(epoch!==adminEpoch||!adminOK)return;fetched=true;paint();
+  groups=g.sort((a,b)=>programs.findIndex(p=>p.id===a.program)-programs.findIndex(p=>p.id===b.program)||a.name.localeCompare(b.name,"vi"));histories=r;roster=r.filter(s=>s.active===true).sort((a,b)=>a.studentName.localeCompare(b.studentName,"vi"));tickets=new Map(ts.map(t=>[t.id,t]));if(!groups.some(g=>g.id===selected&&!g.archived))selected=groups.find(g=>!g.archived)?.id||"";await loadLibrary();if(epoch!==adminEpoch||!adminOK)return;fetched=true;paint();void bnMsCenter?.refresh();
  }finally{loadingAdmin=false;}}
 async function refreshStudents(force=false){if(!studentAuth?.currentUser?.isAnonymous){grants=[];updateAccess();return;}if(!force&&Date.now()-lastRefresh<15000)return;
   let epoch=++studentEpoch,uid=studentAuth.currentUser.uid;lastRefresh=Date.now();
@@ -1002,50 +1002,6 @@ function mgBirthField(data){
  return {birthDate:v};
 }
 function mgBirthDisplay(v){return mgBirthValid(v)?v.split('-').reverse().join('/'):'Chưa nhập'}
-function mgBirthOffset(v,today=mgBirthToday()){
- if(!mgBirthValid(v,today))return null;
- const start=new Date(today+'T00:00:00Z'),md=v.slice(5);
- for(let offset=0;offset<=7;offset++){
-  const day=new Date(start.valueOf()+offset*86400000),iso=day.toISOString().slice(0,10),year=day.getUTCFullYear();
-  const leap=new Date(Date.UTC(year,1,29)).getUTCMonth()===1;
-  if(iso.slice(5)===(md==='02-29'&&!leap?'02-28':md))return {offset,iso,key:iso+'|'+v};
- }
- return null;
-}
-function mgBirthEntries(today=mgBirthToday()){
- const live=new Map(groups.filter(mgGroupActive).map(g=>[g.id,g.name])),out=new Map();
- for(const p of histories){
-  if(!p.active||!mgVisible(p)||!live.has(p.groupId))continue;
-  const due=mgBirthOffset(p.birthDate,today);if(!due)continue;
-  const key=mgKey(p.studentName)+'|'+mgPhone(p.phone)+'|'+p.birthDate;
-  if(!out.has(key))out.set(key,{...due,ids:[],names:[],student:p});
-  const e=out.get(key);e.ids.push(p.id);e.names.push(live.get(p.groupId));e.sent=e.sent||p.birthdayGreetingSent===due.key;
- }
- return [...out.values()].sort((a,b)=>a.offset-b.offset||mgSort(a.student,b.student));
-}
-function mgBirthGreeting(p){
- return 'Học tiếng Anh cùng cô Thùy Linh\nChúc mừng sinh nhật con '+mgName(p.studentName)+'! Chúc con tuổi mới luôn mạnh khỏe, vui vẻ, tự tin và học tập thật tốt. Chúc con và gia đình có một ngày thật nhiều niềm vui!';
-}
-function mgBirthdayMarkup(){
- if(!adminOK)return '';
- const list=mgBirthEntries(),today=list.filter(e=>e.offset===0),upcoming=list.filter(e=>e.offset>0);
- const row=e=>'<article class="work-item"><div><strong>'+html(mgName(e.student.studentName))+'</strong><div class="access-meta">'+html([...new Set(e.names)].join(', '))+' · '+html(e.iso.split('-').reverse().join('/'))+'</div>'+(e.offset===0?'<div class="access-meta">Zalo phụ huynh: '+html(e.student.phone||'Chưa nhập')+'</div>':'')+'</div>'+(e.offset===0?'<div class="access-actions">'+(e.sent?'<span class="access-tag">Đã gửi</span>':btn('mgBirthdayCopy','Sao chép lời chúc','',e.student.id)+btn('mgBirthdayOpen','Mở Zalo','secondary',e.student.id)+btn('mgBirthdaySent','Đánh dấu đã gửi','secondary',e.student.id))+'</div>':'')+'</article>';
- return '<section class="access-block" id="mg-birthday-panel"><div class="access-top"><div><h2>Sinh nhật học sinh</h2><p class="access-note">'+html(mgBirthToday().split('-').reverse().join('/'))+' · '+today.length+' sinh nhật hôm nay · '+upcoming.length+' trong 7 ngày tới</p></div></div><div class="work-list">'+(today.map(row).join('')||'<p class="access-empty">Hôm nay không có sinh nhật đã đăng ký.</p>')+'</div>'+(upcoming.length?'<details><summary>Sinh nhật trong 7 ngày tới ('+upcoming.length+')</summary><div class="work-list">'+upcoming.map(row).join('')+'</div></details>':'')+(today.some(e=>!e.sent)?'<p class="access-note">Kiểm tra phụ huynh đồng ý nhận lời chúc trước khi gửi. Website chỉ soạn và sao chép, không gửi tự động qua Zalo.</p>':'')+'</section>';
-}
-async function mgBirthdayAction(action,id){
- requireAdmin();const e=mgBirthEntries().find(x=>x.offset===0&&x.ids.includes(id));if(!e)throw Error('Danh sách sinh nhật đã thay đổi. Làm mới trang.');
- if(action==='mgBirthdayCopy')return mgCopy(mgBirthGreeting(e.student),'lời chúc sinh nhật');
- if(action==='mgBirthdayOpen'){window.open('https://chat.zalo.me/','_blank','noopener,noreferrer');return;}
- if(action!=='mgBirthdaySent'||e.sent)return;
- if(!confirm('Xác nhận cô đã gửi lời chúc sinh nhật qua Zalo?'))return;
- await F.runTransaction(db,async tx=>{
-  const refs=e.ids.map(id=>doc(db,'enrollments',id)),snaps=await Promise.all(refs.map(ref=>tx.get(ref)));
-  if(!adminOK||snaps.some((snap,i)=>{if(!snap.exists())return true;const p=snap.data();return !p.active||!mgVisible(p)||p.birthDate!==e.student.birthDate||mgKey(p.studentName)!==mgKey(e.student.studentName)||mgPhone(p.phone)!==mgPhone(e.student.phone)||mgBirthOffset(p.birthDate)?.key!==e.key;}))throw Error('Hồ sơ đã thay đổi. Làm mới trước khi xác nhận.');
-  refs.forEach(ref=>tx.update(ref,{birthdayGreetingSent:e.key}));
- });
- await refreshAdmin(false);message('Đã đánh dấu gửi lời chúc sinh nhật.');
-}
-
 function mgRosterMarkup(group){const rows=mgGroupRows(group.id),old=histories.filter(s=>s.groupId===group.id&&!mgVisible(s)).sort(mgSort),e=rows.find(s=>s.id===editId);return '<section class="access-block"><div class="access-top"><div><h2>Danh sách học sinh &amp; phụ huynh · '+html(group.name)+'</h2><p class="access-note">Sắp xếp A–Z theo tên · '+rows.length+' học sinh · '+rows.filter(s=>s.active).length+' đang học · '+rows.filter(s=>!s.active).length+' tạm dừng</p></div>'+btn('refreshAdmin','↻ Làm mới','secondary')+'</div><div id="mg-student-form">'+(e?'<h3>Sửa hồ sơ '+html(mgName(e.studentName))+'</h3>':'')+'<form class="access-form mg-enroll-form" data-form="'+(e?'edit':'add')+'" style="margin-top:12px"><label>Họ và tên học sinh<input name="studentName" maxlength="100" required value="'+html(mgName(e?.studentName))+'"></label><label>Tên phụ huynh<input name="parentName" maxlength="100" required value="'+html(e?.parentName)+'"></label><label>Số điện thoại Zalo phụ huynh<input name="phone" required type="tel" inputmode="tel" maxlength="16" value="'+html(e?.phone)+'"></label><label>Ngày sinh học sinh<input name="birthDate" type="date" min="1900-01-01" max="'+html(mgBirthToday())+'" value="'+html(mgBirthValid(e?.birthDate)?e.birthDate:'')+'" aria-label="Ngày sinh học sinh (không bắt buộc)"></label><label class="full mg-check"><input type="checkbox" name="consent" '+(e?.consent===true?'checked':'')+'> Phụ huynh đồng ý nhận kết quả và nhắc bài qua Zalo</label><div class="access-actions full"><button type="submit" class="access-btn">'+(e?'Lưu hồ sơ':'+ Thêm học sinh')+'</button>'+(e?btn('cancelEdit','Hủy','secondary'):'')+'</div></form></div><div class="mg-filter"><label>Tìm học sinh<input id="mgSearch" type="search" placeholder="Tên, phụ huynh, Zalo" value="'+html(mgSearch)+'"></label><label>Trạng thái<select id="mgStatus">'+[['all','Tất cả'],['active','Đã kích hoạt'],['pending','Chờ kích hoạt'],['none','Chưa cấp mã'],['expired','Mã hết hạn'],['paused','Tạm dừng']].map(([v,n])=>'<option value="'+v+'" '+(v===mgStatus?'selected':'')+'>'+n+'</option>').join('')+'</select></label></div><p id="mg-visible" class="access-note"></p><div class="access-roster">'+(rows.map(mgRow).join('')||'<p class="access-empty">Chưa có học sinh trong lớp.</p>')+'</div>'+(old.length?'<details><summary>Hồ sơ đã xóa khỏi lớp ('+old.length+')</summary>'+old.map(s=>'<div class="work-item"><div><strong>'+html(mgName(s.studentName))+'</strong><div class="access-meta">Lịch sử kết quả được giữ nguyên.</div></div>'+btn('mgRestore','Khôi phục hồ sơ','secondary',s.id)+'</div>').join('')+'</details>':'')+'</section>'}
 function mgClassMarkup(){const live=groups.filter(mgGroupActive),arch=groups.filter(g=>!mgGroupActive(g));return '<section class="access-block"><div class="access-top"><h2>Quản lý nhóm lớp</h2><span class="access-tag">'+live.length+' lớp · '+histories.filter(s=>s.active&&mgVisible(s)&&live.some(g=>g.id===s.groupId)).length+' lượt học</span></div><label>Chọn nhóm lớp<select id="groupSelect" class="access-select">'+live.map(g=>'<option value="'+html(g.id)+'" '+(g.id===selected?'selected':'')+'>'+html(programName(g.program)+' · '+g.name+' ('+mgGroupRows(g.id).length+' HS)')+'</option>').join('')+'</select></label><div class="mg-groups">'+live.map(g=>{const rr=mgGroupRows(g.id);return '<button type="button" class="mg-group '+(g.id===selected?'is-selected':'')+'" data-action="mgSelect" data-id="'+html(g.id)+'"><small>'+html(programName(g.program))+'</small><b>'+html(g.name)+'</b><span>'+rr.length+' học sinh · '+rr.filter(s=>s.active).length+' đang học</span></button>'}).join('')+'</div><details><summary>+ Tạo nhóm lớp mới</summary><form class="access-form" data-form="group" style="margin-top:12px"><label>Tên nhóm lớp<input name="name" placeholder="Ví dụ: Lớp 6A" required maxlength="80"></label><label>Chương trình<select name="program">'+options(programs,'lop-6')+'</select></label><div class="full"><button class="access-btn" type="submit">Tạo nhóm lớp</button></div></form></details>'+(arch.length?'<details><summary>Lớp đã lưu trữ ('+arch.length+')</summary>'+arch.map(g=>'<div class="work-item"><strong>'+html(g.name)+'</strong>'+btn('mgRestoreGroup','Khôi phục lớp','secondary',g.id)+'</div>').join('')+'</details>':'')+'</section>'}
 const mgOriginalPaintAdmin=paintAdmin;
@@ -1180,7 +1136,6 @@ doAction=async function(action,id){
  if(action==='mgSharedIssue')return mgSharedIssue(id);
  if(action==='copy'&&mgV2&&tickets.get(histories.find(x=>x.id===id)?.currentTicket)?.sharedKey){await mgCopyCode(id);return}
  if(action==='mgStudyReport')return mgStudyReport(id);
- if(['mgBirthdayCopy','mgBirthdayOpen','mgBirthdaySent'].includes(action))return mgBirthdayAction(action,id);
  return mgActionBeforeV2(action,id);
 };
 
@@ -1477,7 +1432,7 @@ paintAdmin=function(){
  let content='';
  if(staffPage==='teachers')content=staffTeachers();
  else if(!fetched)content='<div class="access-empty">Đang tải nhóm lớp…</div>';
- else if(staffPage==='classes')content=mgBirthdayMarkup()+staffClassList();
+ else if(staffPage==='classes')content=staffClassList();
  else if(staffPage==='detail')content=staffDetail(g);
  else {
   if(staffPage==='materials')content+=staffMaterials();
@@ -1501,10 +1456,138 @@ paint=function(){
   if(gv&&panel){if(staffPage==='materials')panel.append(gv);else gv.remove()}
   if(staffPage==='materials'&&libraryEdit){const f=root.querySelector('[data-form="saveWorksheet"]');if(f)f.closest('details').open=true}
  }
- staffSyncNav();
+ staffSyncNav();bnMsCenter?.sync();
 };
 window.addEventListener('mslynk:auth',staffSyncNav);
 window.addEventListener('mslynk:route',staffSyncNav);
 staffSyncNav();
+
+function bnToday(now=new Date()){
+ const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Ho_Chi_Minh',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(x=>[x.type,x.value]));
+ return p.year+'-'+p.month+'-'+p.day;
+}
+function bnValid(v,today=bnToday()){
+ if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v)||v<'1900-01-01'||v>today)return false;
+ const d=new Date(v+'T00:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===v;
+}
+function bnAnnual(v,y){
+ const x=y+v.slice(4),d=new Date(x+'T00:00:00Z');
+ return v.slice(5)==='02-29'&&d.toISOString().slice(0,10)!==x?y+'-02-28':x;
+}
+function bnDue(p,today=bnToday()){
+ if(!bnValid(p?.birthDate,today)||!bnValid(p?.enabledFrom,today))return null;
+ const y=+today.slice(0,4),cur=bnAnnual(p.birthDate,y),last=cur<=today?cur:bnAnnual(p.birthDate,y-1),next=cur>=today?cur:bnAnnual(p.birthDate,y+1);
+ return {last:last>=p.enabledFrom?last:null,next,days:Math.round((Date.parse(next)-Date.parse(today))/86400000)};
+}
+function bnFormat(x){return x?x.split('-').reverse().join('/'):''}
+function bnNew(v){return {birthDate:v,enabledFrom:bnToday(),readKey:''}}
+
+function bnInstall(cfg){
+ if(!cfg.mount||document.getElementById('bnNotification'))return null;
+ const css=document.createElement('style');css.textContent=
+ '.bn-notify{display:inline-flex;align-items:center;gap:.35em;justify-content:center;white-space:nowrap;border:1px solid #d6cdb6;background:#fffaf0;color:#47351f;border-radius:12px;padding:10px 13px;font:inherit;font-weight:750;cursor:pointer;position:relative}.bn-notify[hidden]{display:none!important}.bn-notify em{font-style:normal;background:#ad2525;color:#fff;font-size:.72em;line-height:1.7;border-radius:99px;min-width:1.7em;text-align:center}.bn-notify em[hidden]{display:none!important}#bnDialog{width:min(94vw,620px);box-sizing:border-box;max-height:min(85dvh,780px);overflow:auto;border:1px solid #d6cdb6;border-radius:18px;background:#fffdf7;color:#33291e;padding:20px;box-shadow:0 12px 60px #0003;font:inherit}#bnDialog::backdrop{background:#0005}#bnDialog .bn-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}#bnDialog h2{font-size:1.35em;margin:0}#bnDialog h3{font-size:1.05em;margin:14px 0 8px}#bnDialog p{margin:5px 0 10px;line-height:1.5}#bnDialog .bn-item{border:1px solid #ded7bd;border-radius:12px;background:#fff;padding:12px;margin:8px 0}#bnDialog .bn-sub{font-size:.88em;color:#5f5545}#bnDialog button{font:inherit;font-weight:700;border:1px solid #d4c9ad;background:#fff6d6;color:#493719;border-radius:9px;padding:8px 12px;cursor:pointer}.bn-field input{width:100%}.bn-field small{display:block} @media(max-width:600px){.bn-notify{padding:8px 10px;font-size:.82rem}#bnDialog{padding:15px}}';
+ document.head.append(css);
+ const btn=document.createElement('button');btn.type='button';btn.id='bnNotification';btn.className='bn-notify';btn.hidden=true;btn.setAttribute('aria-haspopup','dialog');btn.innerHTML='<span aria-hidden="true">🔔</span> Notification <em hidden></em>';
+ cfg.mount(btn);
+ const badge=btn.querySelector('em'),d=document.createElement('dialog');d.id='bnDialog';d.setAttribute('aria-labelledby','bnTitle');
+ d.innerHTML='<div class="bn-top"><h2 id="bnTitle">Notification</h2><button type="button" aria-label="Đóng thông báo">Đóng</button></div><div class="bn-content" role="status" aria-live="polite"></div>';document.body.append(d);
+ d.querySelector('button').onclick=()=>d.close();const box=d.querySelector('.bn-content');
+ let last='',rows=[],err='',loading=false,epoch=0,lastAt=0,lastDay='',run=null;
+ const identity=()=>{try{return cfg.identity()||null}catch(_){return null}};
+ const key=i=>i?i.type+'|'+i.uid+'|'+(i.scope||''):'';
+ const seenKey=(i,row)=>'bnStaffSeen:'+i.uid+':'+row.cid+':'+row.sid+':'+row.due.next;
+ const wasSeen=(i,r)=>{try{return localStorage.getItem(seenKey(i,r))==='1'}catch(_){return false}};
+ const markStaff=(i,r)=>{try{localStorage.setItem(seenKey(i,r),'1')}catch(_){}};
+ function count(i){return rows.filter(r=>i?.type==='staff'?r.due.days===0&&!wasSeen(i,r):!!r.due.last&&r.p.readKey!==r.due.last).length}
+ function updateBadge(i){const n=count(i);badge.hidden=!n;badge.textContent=n>99?'99+':String(n);btn.setAttribute('aria-label','Notification'+(n?' – '+n+' thông báo mới':''));}
+ function para(text,cls){const p=document.createElement('p');p.textContent=text;if(cls)p.className=cls;return p}
+ function item(title,sub,body){const a=document.createElement('article');a.className='bn-item';const b=document.createElement('strong');b.textContent=title;a.append(b,para(sub,'bn-sub'));if(body)a.append(para(body));return a}
+ function section(title){const h=document.createElement('h3');h.textContent=title;box.append(h)}
+ function paint(i){
+  box.replaceChildren();if(!i){box.append(para('Vui lòng đăng nhập.'));return}
+  if(loading&&!rows.length){box.append(para('Đang kiểm tra thông báo…'));return}
+  if(err){box.append(para(err,'bn-sub'))}
+  if(i.type==='staff'){
+   const today=rows.filter(r=>r.due.days===0),soon=rows.filter(r=>r.due.days>0&&r.due.days<=7);
+   section('Sinh nhật hôm nay ('+today.length+')');
+   today.forEach(r=>box.append(item('🎂 '+r.name,r.className+' · '+bnFormat(r.due.next),r.p.readKey===r.due.next?'Học sinh đã đọc lời chúc.':'Lời chúc có sẵn trong tài khoản học sinh khi đăng nhập.')));
+   if(!today.length&&!err)box.append(para('Hôm nay không có sinh nhật đã đăng ký.'));
+   section('Trong 7 ngày tới ('+soon.length+')');
+   soon.forEach(r=>box.append(item(r.name,r.className+' · '+bnFormat(r.due.next),'')));
+   if(!soon.length&&!err)box.append(para('Không có sinh nhật sắp tới.'));
+  }else{
+   const notices=rows.filter(r=>r.due.last);
+   if(!notices.length&&!err)box.append(para('Hiện chưa có thông báo mới.'));
+   notices.forEach(r=>{const a=item('🎉 Happy Birthday, '+r.name+'!',bnFormat(r.due.last)+(r.p.readKey===r.due.last?' · Đã đọc':' · Mới'),'Chúc mừng sinh nhật em! '+cfg.brand+' chúc em tuổi mới mạnh khỏe, luôn vui vẻ, tự tin và học tiếng Anh thật tốt. Happy birthday! 🎂');if(r.p.readKey!==r.due.last){const b=document.createElement('button');b.type='button';b.textContent='Đánh dấu đã đọc';b.onclick=async()=>{const now=identity();if(key(now)!==key(i))return; b.disabled=true;try{await cfg.read(now,r);if(key(identity())!==key(i))return;r.p.readKey=r.due.last;updateBadge(i);paint(i)}catch(e){b.disabled=false;box.append(para('Chưa lưu được trạng thái đã đọc. Vui lòng thử lại.','bn-sub'))}};a.append(b)}box.append(a)})
+  }
+ }
+ function sync(){
+  const i=identity(),k=key(i);btn.hidden=!i; if(k!==last){last=k;rows=[];err='';lastAt=0;lastDay='';epoch++;loading=false;run=null;if(d.open)d.close()}
+  updateBadge(i);if(i&&(Date.now()-lastAt>=900000||lastDay!==bnToday()))void refresh(false);
+ }
+ async function refresh(force=false){
+  const i=identity(),k=key(i);if(!i)return;if(k!==last){last=k;rows=[];err='';epoch++;lastAt=0;run=null}
+  if(run)return run;
+  if(!force&&Date.now()-lastAt<900000&&lastDay===bnToday())return;
+  const n=++epoch;loading=true;err='';if(d.open)paint(i);
+  run=(async()=>{try{
+    const data=await cfg.load(i);
+    if(n!==epoch||key(identity())!==k)return;
+    rows=data.map(r=>({...r,due:bnDue(r.p)})).filter(r=>r.due&&(i.type==='staff'?r.due.days<=7:r.due.last)).sort((a,b)=>a.due.days-b.due.days||a.name.localeCompare(b.name,'vi'));
+   }catch(e){if(n!==epoch||key(identity())!==k)return;rows=[];err=e?.code==='permission-denied'?'Chưa có quyền đọc thông báo. Vui lòng kiểm tra cấu hình Firebase.':'Chưa tải được thông báo. Hãy kiểm tra kết nối và mở lại.'}
+   finally{if(n===epoch&&key(identity())===k){loading=false;lastAt=Date.now();lastDay=bnToday();if(d.open&&i.type==='staff')rows.filter(r=>r.due.days===0).forEach(r=>markStaff(i,r));updateBadge(i);if(d.open)paint(i);run=null}}
+  })();return run;
+ }
+ btn.onclick=async()=>{const i=identity();if(!i||cfg.blocked?.())return;if(!d.open){d.showModal();paint(i)}await refresh(true);if(key(identity())===key(i)&&i.type==='staff'){rows.filter(r=>r.due.days===0).forEach(r=>markStaff(i,r));updateBadge(i);paint(i)}};
+ window.addEventListener('focus',()=>{sync();if(Date.now()-lastAt>60000)void refresh(true)});
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
+ setInterval(sync,30000);sync();
+ return {sync,refresh:()=>refresh(true)};
+}
+
+const bnMsCol=(d,cid)=>F.collection(d,'classGroups',cid,'birthdayProfiles');
+const bnMsRef=(d,cid,sid)=>F.doc(d,'classGroups',cid,'birthdayProfiles',sid);
+function bnMsIdentity(){
+ if(adminOK&&adminAuth?.currentUser&&fetched){const classes=groups.filter(mgGroupActive);return {type:'staff',uid:adminAuth.currentUser.uid,classes,scope:classes.map(c=>c.id).sort().join(',')};}
+ const m=activeStudentProfile();if(!adminOK&&m&&studentAuth?.currentUser?.isAnonymous)return {type:'student',uid:studentAuth.currentUser.uid,member:m,scope:m.groupId+':'+m.enrollmentId};
+ return null;
+}
+async function bnMsLoad(i){
+ if(i.type==='student'){
+  const m=i.member,d=await F.getDocFromServer(bnMsRef(studentDb,m.groupId,m.enrollmentId));
+  return d.exists()?[{cid:m.groupId,sid:m.enrollmentId,name:mgName(m.studentName),className:m.groupName,p:d.data()}]:[];
+ }
+ const rows=await Promise.all(i.classes.map(async c=>{
+  const active=histories.filter(e=>e.groupId===c.id&&e.active&&mgVisible(e));
+  if(!active.length)return [];
+  const dates=new Map((await F.getDocsFromServer(bnMsCol(db,c.id))).docs.map(d=>[d.id,d.data()]));
+  const results=[];
+  for(const e of active){
+   if(!adminOK||adminAuth.currentUser?.uid!==i.uid)break;
+   let p=dates.get(e.id),v=bnValid(e.birthDate)?e.birthDate:'';
+   if((p?.birthDate||'')!==v){
+    // Read the latest roster date in the transaction; never overwrite another teacher's edit.
+    p=await F.runTransaction(db,async tx=>{
+      const ref=bnMsRef(db,c.id,e.id),es=await tx.get(doc(db,'enrollments',e.id)),ps=await tx.get(ref);
+      if(!adminOK||adminAuth.currentUser?.uid!==i.uid||!es.exists()||es.data().groupId!==c.id||!es.data().active)return null;
+      const dob=bnValid(es.data().birthDate)?es.data().birthDate:'',old=ps.exists()?ps.data():null;
+      if(!dob){if(old)tx.delete(ref);return null}
+      if(old?.birthDate===dob)return old;
+      const fresh=bnNew(dob);tx.set(ref,fresh);return fresh;
+    });
+   }
+   if(p)results.push({cid:c.id,sid:e.id,name:mgName(e.studentName),className:c.name,p});
+  }
+  return results;
+ }));return rows.flat();
+}
+const bnMsCenter=bnInstall({brand:'Cô Thùy Linh',mount:b=>{
+ const wrap=staffHead.querySelector('.header-inner');if(wrap)wrap.append(b);
+},identity:bnMsIdentity,load:bnMsLoad,read:async(i,r)=>{
+ if(i.type!=='student'||i.member.groupId!==r.cid||i.member.enrollmentId!==r.sid||studentAuth.currentUser?.uid!==i.uid)throw Error('Phiên đã thay đổi');
+ await F.updateDoc(bnMsRef(studentDb,r.cid,r.sid),{readKey:r.due.last});
+},blocked:()=>{if(studentProfileLocked()){message('Hãy hoàn thành bài đang làm trước khi xem thông báo.',true);return true}return false}});
+window.addEventListener('mslynk:auth',()=>bnMsCenter?.sync());
+window.addEventListener('mslynk:route',()=>bnMsCenter?.sync());
 
 boot();
