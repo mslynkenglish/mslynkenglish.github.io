@@ -1265,7 +1265,9 @@ staffStyle.textContent+=`
  body.ms-admin:has(> .ms-staff-nav:not([hidden]))>.site-header{grid-column:1/-1;grid-row:1;z-index:15}
  body.ms-admin>.ms-staff-nav:not([hidden]){grid-column:1;grid-row:2;position:sticky;top:var(--staff-header-height,84px);align-self:start;min-height:calc(100vh - var(--staff-header-height,84px));max-height:calc(100vh - var(--staff-header-height,84px));min-height:calc(100dvh - var(--staff-header-height,84px));max-height:calc(100dvh - var(--staff-header-height,84px));overflow-y:auto;overscroll-behavior:contain;border-bottom:0;border-right:1px solid #cddab3;padding:18px 13px;z-index:7}
  body.ms-admin:has(> .ms-staff-nav:not([hidden]))>#main{grid-column:2;grid-row:2;min-width:0;width:100%;max-width:1460px;margin:0 auto;align-self:start;padding-inline:clamp(18px,2.4vw,36px)}
- body.ms-admin:has(> .ms-staff-nav:not([hidden]))>footer{grid-column:1/-1;grid-row:3}
+ body.ms-admin:has(> .ms-staff-nav:not([hidden]))>footer{grid-column:2;grid-row:3;min-width:0;width:100%}
+ body.ms-admin:has(> .ms-staff-nav:not([hidden]))>footer .wrap{width:100%;max-width:1460px;margin-inline:auto;padding-inline:clamp(24px,2.4vw,36px);align-items:center}
+ body.ms-admin:has(> .ms-staff-nav:not([hidden]))>footer strong{overflow-wrap:anywhere}
  .ms-staff-nav button[aria-current="page"]{box-shadow:inset 4px 0 #b57d13}
 }
 @media(max-width:999px){
