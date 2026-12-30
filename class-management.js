@@ -146,8 +146,27 @@ function paint(){if(!["quan-ly","lop-cua-toi"].includes(route()))return;
   if(!booted){root.innerHTML='<div class="access-panel"><h1>Đang kết nối hệ thống lớp học…</h1></div>';return;}
   if(route()==="quan-ly")paintAdmin();else paintStudent();
 }
-function studentForm(){return '<div class="access-block"><h2>Thêm lớp hoặc học sinh</h2><p class="access-note">Nhập số Zalo đã đăng ký và mã giáo viên cấp. Mã chung mở các lớp đã liên kết; mã riêng vẫn dùng được. Nếu có nhiều con, thêm từng hồ sơ vào cùng thiết bị.</p><form class="access-form" data-form="activate"><label>Số điện thoại Zalo<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="09xxxxxxxx" required maxlength="16"></label><label>Mã truy cập 9 số<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456789" maxlength="13" required></label><div class="full"><button class="access-btn" type="submit">Thêm hồ sơ / vào lớp</button></div></form></div>';}
-function paintStudent(){let list=[...grants].sort((a,b)=>Number(b.groupId===new URLSearchParams(location.search).get("class"))-Number(a.groupId===new URLSearchParams(location.search).get("class"))).map(t=>'<div class="access-profile"><div><strong>'+html(t.studentName)+'</strong><div class="access-meta">'+html(t.groupName)+' · '+html(programName(t.program))+'</div></div><a class="access-link secondary" href="#'+html(t.program)+'">Vào lớp</a></div>'+studentAssignmentList(t)).join("");root.innerHTML='<div class="access-panel"><div class="access-top"><div><h1>Lớp của tôi</h1><p class="access-note">Học sinh không cần Gmail.</p></div>'+btn("refreshStudents","Làm mới","secondary")+'</div><div class="access-block"><h2>Các lớp được cấp quyền trên thiết bị này</h2><div class="access-profile-list">'+(list||'<div class="access-empty">'+(studentChecked?"Chưa có hồ sơ được kích hoạt.":"Đang kiểm tra phiên học sinh…")+'</div>')+'</div></div>'+studentWorkPanel()+studentForm()+'<span class="access-status" role="status"></span>'+(grants.length?'<hr class="access-divider"><p class="access-note">Thông tin đăng nhập được lưu trên trình duyệt này. Nếu đăng xuất hoặc xóa dữ liệu trình duyệt, cần xin mã mới.</p>'+btn("logoutStudent","Đăng xuất hồ sơ trên thiết bị","secondary"):'')+'</div>';}
+function studentForm(){return '<div class="access-block"><h2>Thêm lớp hoặc học sinh</h2><p class="access-note">Nhập số Zalo đã đăng ký và mã giáo viên cấp. Mã chung mở các lớp đã liên kết; mã riêng vẫn dùng được. Nếu có nhiều con, thêm từng hồ sơ bằng mã riêng. Không cần đăng xuất hồ sơ đang học.</p><form class="access-form" data-form="activate"><label>Số điện thoại Zalo<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="09xxxxxxxx" required maxlength="16"></label><label>Mã truy cập 9 số<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456789" maxlength="13" required></label><div class="full"><button class="access-btn" type="submit">Thêm hồ sơ / vào lớp</button></div></form></div>';}
+let selectedStudentEnrollment='';
+function rememberedStudentEnrollment(){try{return sessionStorage.getItem('mslynk-selected-enrollment')||''}catch(_){return ''}}
+function rememberStudentEnrollment(id){selectedStudentEnrollment=id;try{sessionStorage.setItem('mslynk-selected-enrollment',id)}catch(_){}}
+function activeStudentProfile(){const requested=new URLSearchParams(location.search).get('class');return grants.find(t=>t.key===currentWork?.key)||grants.find(t=>t.enrollmentId===selectedStudentEnrollment)||grants.find(t=>t.groupId===requested)||grants.find(t=>t.enrollmentId===rememberedStudentEnrollment())||grants[0]||null}
+function studentProfileLocked(){return !!currentWork&&(['running','starting','loading'].includes(currentWork.status)||!!currentWork.draft&&!currentWork.result)}
+function chooseStudentProfile(id,library=false){
+ const t=grants.find(g=>g.enrollmentId===id);if(!t)throw Error('Hồ sơ chưa được cấp quyền hoặc đã bị thu hồi.');
+ if(studentProfileLocked()){message('Hãy hoàn tất hoặc đóng bài đang làm trước khi chuyển hồ sơ.',true);return;}
+ if(currentWork&&currentWork.key!==t.key)currentWork=null;
+ rememberStudentEnrollment(t.enrollmentId);
+ mgStudySelection.set(t.program,t.enrollmentId);
+ if(library){location.hash=t.program;return;}
+ paint();root.querySelector('#selectedStudentWork')?.scrollIntoView({block:'nearest'});
+}
+function paintStudent(){
+ const picked=activeStudentProfile();if(picked)rememberStudentEnrollment(picked.enrollmentId);
+ const list=[...grants].sort((a,b)=>a.studentName.localeCompare(b.studentName,'vi')||a.groupName.localeCompare(b.groupName,'vi',{numeric:true})).map(t=>{const selected=t.enrollmentId===picked?.enrollmentId;return '<div class="access-profile student-choice-row'+(selected?' is-current':'')+'"><div class="student-choice-info"><span class="student-choice-avatar" aria-hidden="true">HS</span><div><strong>'+html(t.studentName)+'</strong><div class="access-meta">'+html(t.groupName)+' · '+html(programName(t.program))+'</div></div></div>'+btn('chooseStudentProfile',selected?'Đang học · Mở lớp':'Vào lớp này',selected?'secondary':'',t.enrollmentId)+'</div>'}).join('');
+ const active=picked?'<section class="access-block" id="selectedStudentWork"><div class="access-top"><div><h2>'+html(picked.studentName)+'</h2><p class="access-note">'+html(picked.groupName)+' · '+html(programName(picked.program))+'</p></div>'+btn('openStudentLibrary','Thư viện tự học','secondary',picked.enrollmentId)+'</div>'+studentAssignmentList(picked)+'</section>':'';
+ root.innerHTML='<div class="access-panel"><div class="access-top"><div><h1>Chọn học sinh / lớp học</h1><p class="access-note">Chọn hồ sơ của từng con. Không cần đăng xuất khi chuyển học sinh.</p></div>'+btn('refreshStudents','Làm mới','secondary')+'</div><div class="access-block"><h2>Các lớp được cấp quyền trên thiết bị này</h2><div class="access-profile-list">'+(list||'<div class="access-empty">'+(studentChecked?'Chưa có hồ sơ được kích hoạt.':'Đang kiểm tra phiên học sinh…')+'</div>')+'</div></div>'+active+studentWorkPanel()+studentForm()+'<span class="access-status" role="status"></span>'+(grants.length?'<hr class="access-divider"><p class="access-note">Chỉ đăng xuất nếu muốn xóa phiên của tất cả hồ sơ trên thiết bị. Khi đăng nhập lại cần mã mới.</p>'+btn('logoutStudent','Đăng xuất tất cả hồ sơ','secondary'):'')+'</div>';
+}
 function options(list,value){return list.map(g=>'<option value="'+html(g.id)+'"'+(g.id===value?' selected':'')+'>'+html(g.name)+'</option>').join("");}
 function paintAdmin(){if(!adminOK){const email=html(ADMIN);root.innerHTML='<div class="access-panel"><h1>Quản lý giáo viên</h1><p>Chỉ dành cho tài khoản quản trị Ms Lynk.</p>'+ (pendingVerification?'<div class="access-block"><h2>Xác nhận địa chỉ email</h2><p>Mở hộp thư '+email+' và xác nhận địa chỉ email trước khi truy cập dữ liệu lớp. Kiểm tra cả thư rác.</p><div class="access-actions">'+btn("verifyRefresh","Tôi đã xác nhận email")+btn("verifySend","Gửi lại thư xác nhận","secondary")+btn("logoutAdmin","Đăng xuất","secondary")+'</div></div>':'<div class="access-block"><h2>Đăng nhập bằng mật khẩu</h2><form class="access-form" data-form="passwordLogin"><label>Email quản trị<input type="email" value="'+email+'" autocomplete="username" readonly></label>'+passwordField("loginPassword","Mật khẩu riêng của website","password","current-password")+'<div class="full"><button class="access-btn" type="submit">Đăng nhập</button></div></form><div class="access-actions" style="margin-top:12px">'+btn("passwordReset","Đặt/đổi mật khẩu qua email","secondary")+'</div><details style="margin-top:16px"><summary style="cursor:pointer;font-weight:800;color:#59762b">Lần đầu thiết lập mật khẩu</summary><form class="access-form" data-form="passwordSetup" style="margin-top:12px">'+passwordField("newPassword","Mật khẩu mới","password","new-password",true)+passwordField("confirmPassword","Nhập lại mật khẩu","confirm","new-password",true)+'<div class="full" id="passwordMatch" role="status" aria-live="polite" hidden style="font-size:.9rem;font-weight:800"></div><div class="full"><p class="access-note">Dùng ít nhất 12 ký tự, khác mật khẩu Gmail. Chỉ email quản trị đã xác minh mới được vào hệ thống.</p><button class="access-btn" type="submit">Thiết lập và gửi thư xác nhận</button></div></form></details></div><div class="access-block"><h2>Hoặc đăng nhập bằng Google</h2>'+btn("google","Đăng nhập bằng Google","secondary")+'<p class="access-note">Nếu cửa sổ Google bị treo, hãy đóng nó và dùng mật khẩu riêng ở trên.</p></div>')+'<p class="access-status" role="status" aria-live="polite"></p></div>';return;}
   const students=roster.filter(s=>s.groupId===selected), group=groups.find(g=>g.id===selected), edited=students.find(s=>s.id===editId);
@@ -223,6 +242,8 @@ async function passwordSetup(data){
   await checkTeacher(r.user,{send:true});
 }
 async function doAction(action,id){switch(action){
+ case "chooseStudentProfile":return chooseStudentProfile(id);
+ case "openStudentLibrary":return chooseStudentProfile(id,true);
  case "google":{const p=new A.GoogleAuthProvider();p.setCustomParameters({prompt:"select_account",login_hint:ADMIN});const r=await A.signInWithPopup(adminAuth,p);await checkTeacher(r.user);break;}
  case "passwordReset":{await A.sendPasswordResetEmail(adminAuth,ADMIN,returnToAdmin);message("Nếu tài khoản đã được thiết lập, thư đặt mật khẩu sẽ được gửi đến email quản trị. Kiểm tra thư rác; nếu chưa từng thiết lập, chọn Lần đầu thiết lập mật khẩu.");break;}
  case "verifySend":{const user=adminAuth.currentUser;if(!user)throw Error("Hãy đăng nhập lại.");if(await checkTeacher(user))break;await A.sendEmailVerification(user,returnToAdmin);message("Đã gửi lại thư xác nhận.");break;}
@@ -1063,6 +1084,7 @@ async function mgClaimShared(uid,alias,d=studentDb){
  return keys;
 }
 activate=async function(data){
+ if(studentProfileLocked())throw Error('Hãy hoàn tất hoặc đóng bài đang làm trước khi thêm hồ sơ.');
  const phone=phoneNorm(data.get('phone')),code=codeNorm(data.get('code'));
  if(Date.now()-lastAttempt<8000)throw Error('Vui lòng chờ 8 giây trước khi thử lại.');
  const key=await keyFor(phone,code);if(!studentAuth.currentUser)await A.signInAnonymously(studentAuth);
@@ -1078,6 +1100,9 @@ activate=async function(data){
  }
  await refreshStudents(true);const gained=grants.filter(g=>keys.includes(g.key));
  if(!gained.length)throw Error('Chưa xác nhận được quyền truy cập. Hãy kiểm tra mã hoặc làm mới.');
+ if(currentWork&&currentWork.key!==gained[0].key)currentWork=null;
+ rememberStudentEnrollment(gained[0].enrollmentId);
+ mgStudySelection.set(gained[0].program,gained[0].enrollmentId);
  paint();message(shared?'Đã mở '+gained.length+' lớp được cấp quyền.'+(gained.length<keys.length?' Một số lớp đã hết hạn hoặc bị thu hồi. Liên hệ giáo viên nếu cần.':''):'Đã kích hoạt hồ sơ. Các lớp khác vẫn giữ nguyên.');
 };
 const mgActionBeforeV2=doAction;
