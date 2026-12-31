@@ -299,11 +299,17 @@ const gradeFor=p=>/^lop-[6-9]$/.test(p)?'grade'+p.slice(-1):'';
 const gradeNum=p=>Number(gradeFor(p).slice(-1));
 const topicNames=['Phát âm','Trọng âm','Thì động từ','Sự phối hợp thì','Sự hòa hợp giữa chủ ngữ và động từ','Động từ khuyết thiếu','Cụm động từ','Thức giả định','Danh động từ và động từ nguyên mẫu','Câu hỏi đuôi','So sánh','Trật tự của tính từ','Mạo từ','Cấu tạo từ','Từ chỉ số lượng','Giới từ','Liên từ','Câu bị động','Câu điều kiện','Câu tường thuật','Đảo ngữ','Mệnh đề quan hệ','Thành ngữ','Cụm từ cố định','Một số cấu trúc thông dụng'];
 const versionOf=w=>Number(w.version||1)===2?2:1;
-function parseBundle(rows,n) {
+async function parseBundle(rows,n) {
  const groups=new Map(), works=new Map(), globals={},topics=new Map();
  for(const r of rows){const k=r.id.match(/^g9topic-(\d{2})-\d+$/)?r.id.slice(0,10):/^v2-\d+$/.test(r.id)?'v2':'legacy';if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r);}
- for(const [key,rs] of [...groups].sort((a,b)=>(a[0]==='legacy'?-1:a[0]==='v2'?0:1)-(b[0]==='legacy'?-1:b[0]==='v2'?0:1))){let sorted=rs.sort((a,b)=>a.index-b.index);if(sorted.some((r,i)=>r.index!==i))throw Error('Thiếu phần dữ liệu '+key);const data=JSON.parse(sorted.map(r=>r.payload).join(''));if(key.startsWith('g9topic-'))topics.set(Number(data.topic),data);for(const [k,v] of Object.entries(data.globals||{})){if(k.endsWith('_MANUAL')&&Array.isArray(v)&&Array.isArray(globals[k]))globals[k]=[...new Map([...globals[k],...v].map(w=>[w.id,w])).values()];else globals[k]=v;}for(const w of data.worksheets||[])if(w.cat==='grade'+n&&w.id)works.set(w.id,w);}
- const patches=gvPatches(rows,n);if(patches.length){const key='G'+n+'_MANUAL',result=gvCorrections([...works.values()],globals[key]||[],patches,n);globals[key]=result.manuals;return {works:result.works,globals,topics};}
+ for(const [key,rs] of [...groups].sort((a,b)=>(a[0]==='legacy'?-1:a[0]==='v2'?0:1)-(b[0]==='legacy'?-1:b[0]==='v2'?0:1))){let sorted=rs.sort((a,b)=>a.index-b.index);if(sorted.some((r,i)=>r.index!==i))throw Error('Thiếu phần dữ liệu '+key);const data=JSON.parse(sorted.map(r=>r.payload).join(''));if(key.startsWith('g9topic-'))topics.set(Number(data.topic),data);
+  if(key==='v2'){
+   const fix=w=>({...w,id:String(w.id).startsWith('v2-')?w.id:'v2-'+w.id,version:2});
+   data.worksheets=(data.worksheets||[]).map(fix);
+   const m='G'+n+'_MANUAL';if(Array.isArray(data.globals?.[m]))data.globals[m]=data.globals[m].map(fix);
+  }
+  for(const [k,v] of Object.entries(data.globals||{})){if(k.endsWith('_MANUAL')&&Array.isArray(v)&&Array.isArray(globals[k]))globals[k]=[...new Map([...globals[k],...v].map(w=>[w.id,w])).values()];else globals[k]=v;}for(const w of data.worksheets||[])if(w.cat==='grade'+n&&w.id)works.set(w.id,w);}
+ const patches=await gvPatches(rows,n);if(patches.length){const key='G'+n+'_MANUAL',result=gvCorrections([...works.values()],globals[key]||[],patches,n);if(result.rejected.length||result.applied.length!==patches.length)throw Error('Bản sửa chưa khớp kho gốc lớp '+n+'. Vui lòng đối chiếu lại.');globals[key]=result.manuals;return {works:result.works,globals,topics};}
  return {works:[...works.values()],globals,topics};
 }
 const importedCache=new Map();
@@ -403,7 +409,32 @@ async function renderImportedCatalog(){
  }catch(e){if(dest.isConnected&&epoch===catalogEpoch)dest.innerHTML='<p class="work-error">Không tải được học liệu: '+html(errText(e))+'</p><button class="access-btn" id="nm-retry">Thử lại</button>';dest.querySelector('#nm-retry')?.addEventListener('click',()=>{dest.outerHTML='<div class="empty"></div>';renderImportedCatalog()})}
 }
 function nAnswer(v){return String(v??'').normalize('NFKC').trim().replace(/\s+/g,' ').replace(/[’‘]/g,"'").toLowerCase()}
-function questionResult(q,v,manual=false,v2=false){const values=[q.a,...(Array.isArray(q.g9Answers)?q.g9Answers:[]),...(Array.isArray(q.accepted)?q.accepted:[])].filter(x=>typeof x==='string'||typeof x==='number');if(manual||q.manual||!values.length||!values.some(x=>String(x).trim()))return {manual:true,weight:0};return {correct:q.gvVerified&&q.type==='text'?gvTextEqual(q,v):values.some(x=>v2&&q.type==='mc'?String(x)===String(v):v2?nAnswer(x).replace(/-/g,' ')===nAnswer(v).replace(/-/g,' '):nAnswer(x)===nAnswer(v)),expected:values.map(String).join(' / '),weight:Number(q.weight)||1}}
+// Mark only the current, supplied question. Old assignments keep their own content and key.
+function interactiveAnswers(q,v2){
+ const possible=gvCandidates(q);
+ // Old v2 keys may include a slash-separated display string and a separate list of valid responses.
+ if(v2&&q.type!=='mc'&&!q.gvVerified&&Array.isArray(q.accepted)&&q.accepted.length){
+  const alternatives=[...new Set(q.accepted.filter(a=>a!=null&&String(a).trim()))];
+  if(alternatives.length)return alternatives;
+ }
+ return possible;
+}
+function questionResult(q,v,manual=false,v2=false){
+ const values=interactiveAnswers(q,v2);
+ if(manual||q.manual||!values.length)return {manual:true,weight:0};
+ let correct=false;
+ if(v!=null&&String(v).trim()){
+  if(q.type==='mc'){
+   const choices=Array.isArray(q.o)?q.o:q.options;
+   // Honour case and punctuation. Legacy keys with differing case are allowed only when unambiguous.
+   correct=values.some(a=>String(a)===String(v)||(!v2&&!q.gvVerified&&Array.isArray(choices)&&
+    nAnswer(a)===nAnswer(v)&&choices.filter(o=>nAnswer(o)===nAnswer(v)).length===1&&choices.some(o=>String(o)===String(v))));
+  }else if(q.gvVerified)correct=gvTextEqual(q,v);
+  else if(v2)correct=values.some(a=>nAnswer(a).replace(/-/g,' ')===nAnswer(v).replace(/-/g,' '));
+  else correct=values.some(a=>nAnswer(a)===nAnswer(v));
+ }
+ return {correct,expected:values.map(String).join(' / '),weight:Number(q.weight)||1};
+}
 function scoreInteractive(payload,answers){let score=0,total=0,manual=0;payload.stations.forEach((s,i)=>(s.questions||[]).forEach((q,j)=>{let r=questionResult(q,answers?.[i]?.[j],payload.manualAll,versionOf(payload)===2);if(r.manual)manual++;else{total+=r.weight;if(r.correct)score+=r.weight}}));return {score,total,manual}}
 function mountInteractive(container,payload,opts={}){
  const stations=payload.stations||[];if(!stations.length){container.textContent='Không có câu hỏi.';return;}
@@ -411,7 +442,7 @@ function mountInteractive(container,payload,opts={}){
  const scoring=scoreInteractive(payload,[]);const review=!!opts.result; if(review){state.answers=opts.result;state.checked=stations.map(()=>true)}
  let at=state.station||0,disableSubmit=false;const v2=versionOf(payload)===2,precheck=!v2||opts.preview||(/^grade[6-9]$/.test(payload.cat)&&payload.section==='unit');
  const redraw=()=>{const st=stations[at],checked=state.checked[at],locked=checked||review||opts.closed;const questions=st.questions||[];
- container.innerHTML=(scoring.manual?'<p class="access-note">'+(scoring.total?'Có '+scoring.manual+' câu cần giáo viên chấm; điểm tự động chỉ tính trên các câu có đáp án đã xác nhận.':'Bài luyện này chưa có đáp án tự chấm đã xác nhận. Em vẫn có thể làm và nộp cho giáo viên chấm.')+'</p>':'')+'<div class="nm-progress">'+stations.map((s,i)=>'<button class="access-btn '+(i===at?'':'secondary')+'" data-nm-station="'+i+'">'+(state.checked[i]?'✓ ':'')+html(s.name||'Trạm '+(i+1))+'</button>').join('')+'</div><h3>'+html(st.name||'Trạm '+(at+1))+'</h3>'+ (st.gvBank?gvBankMarkup(st,state.answers[at],locked,'data-nm-answer',checked&&(precheck||review)):mediaMarkup(st)+questions.map((q,j)=>{const val=state.answers[at]?.[j]||'',r=questionResult(q,val,payload.manualAll,v2),choices=Array.isArray(q.o)?q.o:Array.isArray(q.options)?q.options:null;let field=choices?.length&&q.dropdown&&!choices.some(o=>/«[^»]+»/.test(gvDisplayText(o,payload,st,q)))?'<select aria-label="Chọn đáp án câu '+(j+1)+'" data-nm-answer="'+j+'" '+(locked?'disabled':'')+'><option value="">Chọn đáp án</option>'+choices.map(o=>'<option value="'+html(o)+'" '+(String(o)===val?'selected':'')+'>'+html(String(o).replace(/[«»]/g,''))+'</option>').join('')+'</select>':choices?.length?choices.map((o,k)=>'<label class="nm-option"><input type="radio" name="nm-q-'+j+'" data-nm-answer="'+j+'" value="'+html(o)+'" '+(String(o)===val?'checked ':'')+(locked?'disabled':'')+'><span>' +qFmt(gvDisplayText(o,payload,st,q))+'</span></label>').join(''):(q.manual||payload.manualAll?'<textarea data-nm-answer="'+j+'" rows="3" maxlength="1000" '+(locked?'disabled':'')+'>'+html(val)+'</textarea>':'<input data-nm-answer="'+j+'" type="text" autocomplete="off" spellcheck="false" maxlength="400" value="'+html(val)+'" placeholder="Nhập đáp án" '+(locked?'disabled':'')+'>');return '<div class="nm-question">'+(q.gvVerified&&q.context?'<div class="nm-passage">'+qFmt(q.context)+'</div>':'')+'<strong>'+( /^\s*\d+\s*[.)]/.test(q.q||q.question||'')?'':(j+1)+'. ')+qFmt(gvDisplayText(q.q||q.question||'',payload,st,q))+'</strong>'+mediaMarkup(q.gvVerified&&q.context?{...q,context:''}:q)+field+((checked&&(precheck||review))?'<p class="'+(r.manual?'access-note':r.correct?'nm-right':'work-error')+'">'+(r.manual?'Cần giáo viên chấm / chưa có key xác nhận':(r.correct?'✓ Chính xác':'✗ Chưa đúng')+' · Đáp án: '+qFmt(gvDisplayText(r.expected,payload,st,q)))+'</p>':'')+'</div>'}).join(''))+'<div class="access-actions"><span id="nm-answer-progress" role="status"></span>'+(!locked&&precheck?'<button class="access-btn" id="nm-check">Kiểm tra đáp án</button>':'')+(at<stations.length-1?'<button class="access-btn secondary" id="nm-next-station">Trạm tiếp theo ›</button>':'')+(!opts.preview&&!review&&!opts.closed?'<button class="access-btn" id="nm-submit" disabled>Nộp bài cho giáo viên</button>':'')+'</div>'+(review?'<p class="access-tag">'+(()=>{const r=scoreInteractive(payload,state.answers);return (r.total?r.score+'/'+r.total+' điểm tự chấm':'Đã nộp · chờ giáo viên chấm')+(r.manual?' · '+r.manual+' câu chờ chấm':'')})()+'</p>':'');
+ container.innerHTML=(scoring.manual?'<p class="access-note">'+(scoring.total?'Có '+scoring.manual+' câu cần giáo viên nhận xét. Điểm tự động chỉ tính trên các câu có đáp án đã xác nhận.':'Bài này do giáo viên đánh giá. Em vẫn có thể làm và nộp bài.')+'</p>':'')+'<div class="nm-progress">'+stations.map((s,i)=>'<button class="access-btn '+(i===at?'':'secondary')+'" data-nm-station="'+i+'">'+(state.checked[i]?'✓ ':'')+html(s.name||s.title||'Trạm '+(i+1))+'</button>').join('')+'</div><h3>'+html(st.name||st.title||'Trạm '+(at+1))+'</h3>'+ (st.gvBank?gvBankMarkup(st,state.answers[at],locked,'data-nm-answer',checked&&(precheck||review)):mediaMarkup(st)+questions.map((q,j)=>{const val=state.answers[at]?.[j]??'',r=questionResult(q,val,payload.manualAll,v2),choices=Array.isArray(q.o)?q.o:Array.isArray(q.options)?q.options:null;let field=choices?.length&&q.dropdown&&!choices.some(o=>/«[^»]+»/.test(gvDisplayText(o,payload,st,q)))?'<select aria-label="Chọn đáp án câu '+(j+1)+'" data-nm-answer="'+j+'" '+(locked?'disabled':'')+'><option value="">Chọn đáp án</option>'+choices.map(o=>'<option value="'+html(o)+'" '+(String(o)===val?'selected':'')+'>'+html(String(o).replace(/[«»]/g,''))+'</option>').join('')+'</select>':choices?.length?choices.map((o,k)=>'<label class="nm-option"><input type="radio" name="nm-q-'+j+'" data-nm-answer="'+j+'" value="'+html(o)+'" '+(String(o)===val?'checked ':'')+(locked?'disabled':'')+'><span>' +qFmt(gvDisplayText(o,payload,st,q))+'</span></label>').join(''):(r.manual?'<textarea data-nm-answer="'+j+'" rows="3" maxlength="1000" '+(locked?'disabled':'')+'>'+html(val)+'</textarea>':'<input data-nm-answer="'+j+'" type="text" autocomplete="off" spellcheck="false" maxlength="400" value="'+html(val)+'" placeholder="Nhập đáp án" '+(locked?'disabled':'')+'>');return '<div class="nm-question">'+(q.context&&q.context!==st.context?'<div class="nm-passage">'+qFmt(asText(q.context))+'</div>':'')+'<strong>'+( /^\s*\d+\s*[.)]/.test(q.q||q.question||'')?'':(j+1)+'. ')+qFmt(gvDisplayText(q.q||q.question||'',payload,st,q))+'</strong>'+mediaMarkup(q.context?{...q,context:''}:q)+field+((checked&&(precheck||review))?'<p class="'+(r.manual?'access-note':r.correct?'nm-right':'work-error')+'">'+(r.manual?'Câu này cần giáo viên nhận xét.':(r.correct?'✓ Chính xác':'✗ Chưa đúng')+' · Đáp án: '+qFmt(gvDisplayText(r.expected,payload,st,q)))+'</p>':'')+'</div>'}).join(''))+'<div class="access-actions"><span id="nm-answer-progress" role="status"></span>'+(!locked&&precheck?'<button class="access-btn" id="nm-check">Kiểm tra đáp án</button>':'')+(at<stations.length-1?'<button class="access-btn secondary" id="nm-next-station">Trạm tiếp theo ›</button>':'')+(!opts.preview&&!review&&!opts.closed?'<button class="access-btn" id="nm-submit" disabled>Nộp bài cho giáo viên</button>':'')+'</div>'+(review?'<p class="access-tag">'+(()=>{const r=scoreInteractive(payload,state.answers);return (r.total?r.score+'/'+r.total+' điểm tự chấm':'Đã nộp · chờ giáo viên chấm')+(r.total&&r.manual?' · '+r.manual+' câu chờ chấm':'')})()+'</p>':'');
  const progress=()=>{let count=(state.answers[at]||[]).filter(x=>String(x).trim()).length,check=container.querySelector('#nm-check'),submit=container.querySelector('#nm-submit');container.querySelector('#nm-answer-progress').textContent=checked?'✓ Đã kiểm tra và khóa':count+'/'+questions.length+' câu đã trả lời';if(check)check.disabled=count!==questions.length;if(submit)submit.disabled=disableSubmit||(precheck?!state.checked.every(Boolean):!state.answers.every(row=>row.every(x=>String(x).trim())))};
  container.querySelectorAll('[data-nm-answer]').forEach(e=>{const update=()=>{if(locked)return;state.answers[at][+e.dataset.nmAnswer]=e.value;opts.onChange?.(state);progress()};e.addEventListener(e.type==='radio'||e.tagName==='SELECT'?'change':'input',update)});
  container.querySelectorAll('[data-nm-station]').forEach(b=>b.onclick=()=>{state.station=at=Number(b.dataset.nmStation);redraw()});
@@ -563,7 +594,7 @@ async function gvLynkHistoricalPlan(payload){
  if(!adminOK||payload?.cat!=='grade6'||payload.stations?.length!==1||payload.stations[0].questions?.length!==1||!payload.stations[0].questions[0].manual)return null;
  try{
  const rows=await listDocs(F.collection(db,'curriculumImports','grade6','tasks'));
- const p=gvPatches(rows,6).find(x=>x.reviewed&&x.splitMode==='labelledOrder'&&x.id===String(payload.id||'').replace(/^nm-/,''));
+ const p=(await gvPatches(rows,6)).find(x=>x.reviewed&&x.splitMode==='labelledOrder'&&x.id===String(payload.id||'').replace(/^nm-/,''));
  if(!p)return null;const out=gvCorrections([payload],[],[p],6);
  return out.rejected.length||out.applied.length!==1?null:{old:payload,newWork:out.works[0],patch:p};
  }catch{return null}
@@ -585,7 +616,7 @@ showResults=async function(id){
  if(!payload)return '<article class="work-item"><strong>'+html(s.studentName)+'</strong><div class="access-meta">Đã nộp · '+html(formatDate(r.submittedAt))+'</div><div class="work-prompt">'+html(r.answer)+'</div></article>';
  let answers;try{answers=JSON.parse(r.answer)}catch{return '<div class="work-item">'+html(s.studentName)+' · Dữ liệu bài nộp cần kiểm tra</div>'}
  const review=gvLynkHistoricalView(payload,answers,reviewedPlan),viewPayload=review.payload;answers=review.answers;const score=scoreInteractive(viewPayload,answers);
- return '<details class="nm-unit"><summary>'+html(s.studentName)+' · '+(score.total?score.score+'/'+score.total+' điểm tự chấm':'Chờ giáo viên chấm')+(score.manual?' · Chờ chấm '+score.manual+' câu':'')+(review.corrected?' · Đã chấm lại theo key':'')+'</summary>'+viewPayload.stations.map((st,i)=>'<h4>'+html(st.name)+'</h4>'+(st.questions||[]).map((q,j)=>{const x=questionResult(q,answers?.[i]?.[j],viewPayload.manualAll,versionOf(viewPayload)===2);return '<div class="nm-question"><b>'+qFmt(q.q)+'</b><p>Học sinh: '+html(answers?.[i]?.[j])+'</p><p>'+html(x.manual?'Cần giáo viên chấm':(x.correct?'Đúng':'Sai')+' · Đáp án: '+x.expected)+'</p></div>'}).join('')).join('')+'</details>';
+ return '<details class="nm-unit"><summary>'+html(s.studentName)+' · '+(score.total?score.score+'/'+score.total+' điểm tự chấm':'Chờ giáo viên chấm')+(score.total&&score.manual?' · Chờ chấm '+score.manual+' câu':'')+(review.corrected?' · Đã chấm lại theo key':'')+'</summary>'+viewPayload.stations.map((st,i)=>'<h4>'+html(st.name||st.title||'Trạm '+(i+1))+'</h4>'+(st.questions||[]).map((q,j)=>{const x=questionResult(q,answers?.[i]?.[j],viewPayload.manualAll,versionOf(viewPayload)===2);return '<div class="nm-question"><b>'+qFmt(gvDisplayText(q.q||q.question||'',viewPayload,st,q))+'</b><p>Học sinh: '+html(answers?.[i]?.[j])+'</p><p>'+html(x.manual?'Cần giáo viên chấm':(x.correct?'Đúng':'Sai')+' · Đáp án: '+x.expected)+'</p></div>'}).join('')).join('')+'</details>';
  }).join('');el.scrollIntoView({block:'nearest'});
 };
 async function unlockAttempt(d,g,a,e){
@@ -621,14 +652,24 @@ async function curriculumAudit(host){
   if(node.audio){r.worksheetAudio++;add(typeof node.audio==='string'?node.audio:node.audio?.src,'audio',ref)}
  }
  for(let n=6;n<=9;n++){
-  const r={grade:n,flashcards:0,flashUnits:[],grammarUnits:0,wordformUnits:0,topics:0,worksheets:0,versions:{v1:0,v2:0,topic:0},stations:0,questions:0,manual:0,worksheetImages:0,worksheetAudio:0,flashImages:0,flashAudio:0,missingFlashAudio:[],flashWithoutImage:0,missingListening:[],invalidQuestions:[],tooLarge:[],types:{}};reports.push(r);report();
+  const r={grade:n,flashcards:0,flashUnits:[],grammarUnits:0,wordformUnits:0,topics:0,worksheets:0,versions:{v1:0,v2:0,topic:0},stations:0,questions:0,manual:0,verifiedQuestions:0,scoreChecks:0,scoreFailures:0,worksheetImages:0,worksheetAudio:0,flashImages:0,flashAudio:0,missingFlashAudio:[],flashWithoutImage:0,missingListening:[],invalidQuestions:[],tooLarge:[],types:{}};reports.push(r);report();
   try{
    const program='lop-'+n,[l,t]=await Promise.all([readImported(program,'learning',true),readImported(program,'tasks',true)]);
    r.grammarUnits=Object.keys(l.globals['G'+n+'_THEORY']||{}).length;r.wordformUnits=Object.keys(l.globals['G'+n+'_WORDFORM']||{}).length;r.topics=l.topics.size;
    const tasks=importedTasks(t,program);r.worksheets=tasks.length;
    for(const w of tasks){const p=w.payload,key=p.g9Topic?'topic':'v'+versionOf(p);r.versions[key]++;r.stations+=p.stations.length;const bytes=new TextEncoder().encode(JSON.stringify(p)).length;if(bytes>5000000||chunkText(JSON.stringify(p)).length>40)r.tooLarge.push(w.id);
-    p.stations.forEach((st,i)=>{const ref=w.id+' / '+(i+1);scan(st,ref,r);if(/listen|listening/i.test(st.name||'')&&!st.audio&&!st.questions?.some(q=>q.audio))r.missingListening.push(ref);
-     for(const [j,q] of (st.questions||[]).entries()){r.questions++;scan(q,ref+' / '+(j+1),r);const type=q.type||(q.o?'mc':q.manual?'manual':'text');r.types[type]=(r.types[type]||0)+1;const result=questionResult(q,q.a,p.manualAll,versionOf(p)===2);if(result.manual)r.manual++;const opts=q.o||q.options;if(!result.manual&&Array.isArray(opts)&&opts.length&&!opts.some(x=>questionResult(q,x,p.manualAll,versionOf(p)===2).correct))r.invalidQuestions.push({ref:ref+' / '+(j+1),reason:'đáp án không có trong lựa chọn'});if(!q.q&&!q.question&&!q.image&&!q.images)r.invalidQuestions.push({ref:ref+' / '+(j+1),reason:'thiếu câu hỏi'});}
+    p.stations.forEach((st,i)=>{const ref=w.id+' / '+(i+1);scan(st,ref,r);if(/(?:^|[.·:]\s*)listen(?:ing)?\b/i.test(st.name||st.title||'')&&!st.audio&&!p.audio&&!st.questions?.some(q=>q.audio))r.missingListening.push(ref);
+     for(const [j,q] of (st.questions||[]).entries()){r.questions++;scan(q,ref+' / '+(j+1),r);const type=q.type||(q.o?'mc':q.manual?'manual':'text');r.types[type]=(r.types[type]||0)+1;const result=questionResult(q,q.a,p.manualAll,versionOf(p)===2);if(result.manual)r.manual++;
+      if(q.gvVerified)r.verifiedQuestions++;
+      const opts=q.o||q.options;
+      if(!result.manual){
+       const isV2=versionOf(p)===2,answers=interactiveAnswers(q,isV2),checks=[...answers.map(v=>[v,true]),['',false],['[MSL-INVALID-9827]',false]];
+       if(q.type==='mc'&&Array.isArray(opts)&&opts.some(o=>answers.some(a=>String(a)===String(o))))for(const o of opts)checks.push([o,answers.some(a=>String(a)===String(o))]);
+       r.scoreChecks+=checks.length;
+       const failed=checks.map(([v,want])=>questionResult(q,v,p.manualAll,isV2).correct!==want).some(Boolean);
+       if(failed){r.scoreFailures++;r.invalidQuestions.push({ref:ref+' / '+(j+1),reason:'Cần kiểm tra cách chấm câu đúng, sai hoặc bỏ trống.'});}
+      }
+      if(!result.manual&&Array.isArray(opts)&&opts.length&&!opts.some(x=>questionResult(q,x,p.manualAll,versionOf(p)===2).correct))r.invalidQuestions.push({ref:ref+' / '+(j+1),reason:'đáp án không có trong lựa chọn'});if(!q.q&&!q.question&&!q.image&&!q.images)r.invalidQuestions.push({ref:ref+' / '+(j+1),reason:'thiếu câu hỏi'});}
     });
    }
    for(const w of l.works.filter(w=>Array.isArray(w.flash)&&w.flash.length)){const u=Number(w['g'+n+'Unit']||String(w.unit||'').match(/Unit\s*(\d+)/i)?.[1]||0);r.flashUnits.push(u);
@@ -644,7 +685,7 @@ async function auditMarking(host){
  requireAdmin();const report=[];
  for(let n=6;n<=9;n++){const r={grade:n,worksheets:0,manualWorksheets:0,manualQuestions:0,choiceWithoutKey:0,choiceWithMatchingKey:0,choiceWithUnmatchedKey:0,writtenWithoutKey:0,writtenWithKey:0,manualByWorksheet:0,manualByQuestion:0,practiceTopics:0,practiceExercises:0,referenceExercises:0,affected:[]};report.push(r);
   try{const program='lop-'+n,[tasks,learning]=await Promise.all([readImported(program,'tasks',true),readImported(program,'learning',true)]);const ws=importedTasks(tasks,program);r.worksheets=ws.length;
-   for(const w of ws){const p=w.payload;let manual=0;for(const st of p.stations)for(const q of st.questions||[]){if(!questionResult(q,q.a,p.manualAll,versionOf(p)===2).manual)continue;manual++;r.manualQuestions++;if(p.manualAll)r.manualByWorksheet++;else if(q.manual)r.manualByQuestion++;const values=[q.a,...(Array.isArray(q.g9Answers)?q.g9Answers:[]),...(Array.isArray(q.accepted)?q.accepted:[])].filter(v=>(typeof v==='string'||typeof v==='number')&&String(v).trim());const choices=q.o||q.options;const matching=Array.isArray(choices)&&choices.some(o=>values.some(v=>nAnswer(v)===nAnswer(o)));if(Array.isArray(choices)&&choices.length){if(!values.length)r.choiceWithoutKey++;else if(matching)r.choiceWithMatchingKey++;else r.choiceWithUnmatchedKey++}else if(values.length)r.writtenWithKey++;else r.writtenWithoutKey++}if(manual){r.manualWorksheets++;r.affected.push({id:w.id,title:w.title,manual})}}
+   for(const w of ws){const p=w.payload;let manual=0;for(const st of p.stations)for(const q of st.questions||[]){if(!questionResult(q,q.a,p.manualAll,versionOf(p)===2).manual)continue;manual++;r.manualQuestions++;if(p.manualAll)r.manualByWorksheet++;else if(q.manual)r.manualByQuestion++;const values=gvCandidates(q);const choices=q.o||q.options;const matching=Array.isArray(choices)&&choices.some(o=>values.some(v=>nAnswer(v)===nAnswer(o)));if(Array.isArray(choices)&&choices.length){if(!values.length)r.choiceWithoutKey++;else if(matching)r.choiceWithMatchingKey++;else r.choiceWithUnmatchedKey++}else if(values.length)r.writtenWithKey++;else r.writtenWithoutKey++}if(manual){r.manualWorksheets++;r.affected.push({id:w.id,title:w.title,manual})}}
    r.practiceTopics=learning.topics.size;for(const p of learning.topics.values()){r.practiceExercises+=(p.practice||[]).length;r.referenceExercises+=(p.review||[]).length}
   }catch(e){r.error=errText(e)}host.textContent=JSON.stringify(report,null,2)
  }
@@ -701,7 +742,7 @@ function exportCSV(rows,filename){
 async function exportMissingMC(host){
  requireAdmin();
  const missing=[],known=new Map();
- const values=q=>[q.a,...(Array.isArray(q.g9Answers)?q.g9Answers:[]),...(Array.isArray(q.accepted)?q.accepted:[])].filter(v=>(typeof v==='string'||typeof v==='number')&&String(v).trim());
+ const values=q=>gvCandidates(q);
  const hasMedia=x=>!!(x.audio||x.image||x.images?.length||x.pic);
  const sig=(st,q,choices)=>{
   const question=q.q||q.question||'';if(hasMedia(st)||hasMedia(q)||String(question).replace(/^\s*\d+[.)]?\s*/,'').trim().length<6)return '';
@@ -712,7 +753,7 @@ async function exportMissingMC(host){
   for(const w of tasks)for(const [i,st] of w.payload.stations.entries())for(const [j,q] of (st.questions||[]).entries()){
    const choices=q.o||q.options;if(!Array.isArray(choices)||!choices.length)continue;
    const v=values(q),r=questionResult(q,q.a,w.payload.manualAll,versionOf(w.payload)===2),signature=sig(st,q,choices);
-   const ref={grade:n,source:w.source,unit:w.unit,title:w.title,id:w.id,station:st.name||'Trạm '+(i+1),stationNum:i+1,questionNum:j+1,question:String(q.q||q.question||''),choices:choices.map(String),context:asText(st.context)||'',media:[(st.audio||q.audio)?'Audio':'',(hasMedia(st)||hasMedia(q))&&!st.audio&&!q.audio?'Hình / media':''].filter(Boolean).join(', '),flag:w.payload.manualAll?'Cả worksheet được nguồn đánh dấu chưa tự chấm':q.manual?'Câu được nguồn đánh dấu chưa tự chấm':'Không có giá trị key'};
+   const ref={grade:n,source:w.source,unit:w.unit,title:w.title,id:w.id,station:st.name||st.title||'Trạm '+(i+1),stationNum:i+1,questionNum:j+1,question:String(q.q||q.question||''),choices:choices.map(String),context:asText(st.context)||'',media:[(st.audio||q.audio)?'Audio':'',(hasMedia(st)||hasMedia(q))&&!st.audio&&!q.audio?'Hình / media':''].filter(Boolean).join(', '),flag:w.payload.manualAll?'Cả worksheet được nguồn đánh dấu chưa tự chấm':q.manual?'Câu được nguồn đánh dấu chưa tự chấm':'Không có giá trị key'};
    if(r.manual&&!v.length)missing.push({ref,signature});
    if(!r.manual&&signature){const matches=choices.filter(o=>questionResult(q,o,w.payload.manualAll,versionOf(w.payload)===2).correct);if(matches.length===1){const key=nAnswer(matches[0]),m=known.get(signature)||new Map();if(!m.has(key))m.set(key,{answer:matches[0],ref:n+' / '+w.id+' / trạm '+(i+1)+' / câu '+(j+1)});known.set(signature,m)}}
   }
@@ -732,6 +773,7 @@ async function exportMissingMC(host){
 
 function mountAudit(){if(!adminOK||route()!=='quan-ly'||!new URLSearchParams(location.search).has('kiem-tra')||document.getElementById('nm-admin-audit'))return;const el=document.createElement('section');el.id='nm-admin-audit';el.className='access-block';el.innerHTML='<h2>Kiểm kê toàn bộ học liệu lớp 6–9</h2><p>Chỉ đọc kho nội dung và thử giải mã tệp ảnh/audio. Không tạo hoặc sửa hồ sơ.</p><button class="access-btn" id="nm-audit-start">Bắt đầu kiểm kê</button> <button class="access-btn secondary" id="nm-audit-marking">Rà soát câu chưa tự chấm</button> <button class="access-btn secondary" id="nm-audit-qa">Kiểm thử bằng dữ liệu giả</button> <button class="access-btn secondary" id="nm-audit-export">Xuất trắc nghiệm thiếu key (CSV)</button><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id="nm-audit-report" role="status"></pre>';root.prepend(el);el.querySelector('button').onclick=async()=>{el.querySelector('button').disabled=true;try{await curriculumAudit(el.querySelector('pre'))}catch(e){el.querySelector('pre').textContent=errText(e)}el.querySelector('button').disabled=false};el.querySelector('#nm-audit-marking').onclick=async()=>{const buttons=[...el.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{await auditMarking(el.querySelector('pre'))}catch(e){el.querySelector('pre').textContent=errText(e)}finally{buttons.forEach(b=>b.disabled=false)}};el.querySelector('#nm-audit-qa').onclick=async()=>{if(!confirm('Tạo nhóm TEST độc lập, kích hoạt mã giả và thử nộp bài, sau đó dọn sạch dữ liệu thử?'))return;const buttons=[...el.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{await runIntegrityQA(el.querySelector('pre'))}catch(e){console.warn('QA',e.code||e.name)}finally{buttons.forEach(b=>b.disabled=false)}};el.querySelector('#nm-audit-export').onclick=async()=>{const buttons=[...el.querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);try{await exportMissingMC(el.querySelector('pre'))}catch(e){el.querySelector('pre').textContent=errText(e)}finally{buttons.forEach(b=>b.disabled=false)}};}
 // Verified teacher-source correction overlay. Keys are stored only in protected curriculum records.
+const gvCandidates=q=>[...new Set([q.a,...(Array.isArray(q.accepted)?q.accepted:[]),...(Array.isArray(q.g9Answers)?q.g9Answers:[]),...(Array.isArray(q.accept)?q.accept:[])].filter(v=>v!=null&&String(v).trim()!==''))];
 function gvStable(v){
  if(Array.isArray(v))return '['+v.map(gvStable).join(',')+']';
  if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+gvStable(v[k])).join(',')+'}';
@@ -764,7 +806,7 @@ function gvTextKey(v,format){
 }
 function gvTextEqual(q,v){
  const a=gvTextKey(v,q.gvFormat);
- return a!==null&&a!==''&&[q.a,...(Array.isArray(q.accepted)?q.accepted:[])].some(x=>gvTextKey(x,q.gvFormat)===a);
+ return a!==null&&a!==''&&gvCandidates(q).some(x=>gvTextKey(x,q.gvFormat)===a);
 }
 function gvValidReplacement(x){
  return x&&typeof x.q==='string'&&x.q.trim()&&typeof x.a==='string'&&typeof x.manual==='boolean'&&['mc','text'].includes(x.type)&&Array.isArray(x.o)&&x.o.every(y=>typeof y==='string')&&(x.type==='mc'?x.o.length>=2&&new Set(x.o).size===x.o.length&&(x.manual?!x.a||x.o.includes(x.a):x.o.includes(x.a)):x.o.length===0&&(x.manual||x.a.trim()))&&(!('context'in x)||typeof x.context==='string')&&(!('accepted'in x)||(x.type==='text'&&Array.isArray(x.accepted)&&x.accepted.length<=20&&x.accepted.every(a=>typeof a==='string'&&a.trim()&&a.length<=1000)))&&(!('gvFormat'in x)||(x.type==='text'&&['order','sentence'].includes(x.gvFormat)))&&(!('dropdown'in x)||typeof x.dropdown==='boolean');
@@ -839,7 +881,7 @@ function gvClozeMarkup(s,values,locked,attr,feedback){
  const content=parts.map((t,i)=>{if(i%2===0)return esc(t).replace(/\n/g,'<br>');const j=Number(t)-1,q=qs[j],opts=b.options[j],val=String(values[j]||''),key=q.a;
   const options=q.o.map((o,k)=>'<option value="'+esc(o)+'" '+(val===o?'selected':'')+'>'+esc(opts[k])+'</option>').join('');
   const input='<select '+attr+'="'+j+'" aria-label="Blank '+t+'" style="vertical-align:baseline;display:inline-block;width:auto;min-width:7em;max-width:100%;min-height:44px;margin:3px 2px;font:inherit;border-radius:8px;border:1px solid #9b927d;background:#fff;color:#282520;padding:3px 5px" '+(locked?'disabled':'')+'><option value="">Chọn '+t+'</option>'+options+'</select>';
-  const msg=feedback?(key?'<span style="font-weight:700;color:'+(val===key?'#25643d':'#a52222')+'"> '+(val===key?'✓':'✗ '+esc(opts[q.o.indexOf(key)]))+'</span>':'<small> · GV chưa xác nhận</small>'):'';
+  const msg=feedback?(key?'<span style="font-weight:700;color:'+(gvCandidates(q).some(a=>String(a)===val)?'#25643d':'#a52222')+'"> '+(gvCandidates(q).some(a=>String(a)===val)?'✓':'✗ '+esc(opts[q.o.indexOf(key)]))+'</span>':'<small> · GV chưa xác nhận</small>'):'';
   return '<span style="display:inline-block;max-width:100%">('+t+') '+input+msg+'</span>';
  }).join('');
  return '<div class="gv-bank"><p style="margin:8px 0;color:#625c50;font-size:.92em">Chọn đáp án ngay trong từng chỗ trống.</p><div style="line-height:1.9;overflow-wrap:anywhere;font-size:1.05em;padding:10px 2px">'+content+'</div></div>';
@@ -853,7 +895,7 @@ function gvBankMarkup(s,values=[],locked=false,attr='data-q',feedback=false){
  const parts=b.passage.split(/\(([1-4])\)\s*_{6}(?!_)/g);
  const content=parts.map((t,i)=>{if(i%2===0)return esc(t).replace(/\n/g,'<br>');
   const j=Number(t)-1,q=qs[j],val=String(values[j]||''),key=q.a,select='<select '+attr+'="'+j+'" aria-label="Blank '+t+'" style="vertical-align:baseline;display:inline-block;width:5.4em;min-height:44px;margin:3px 2px;font:inherit;border-radius:8px;border:1px solid #9b927d;background:#fff;color:#282520;padding:3px 5px" '+(locked?'disabled':'')+'><option value="">('+t+') —</option>'+q.o.map((o,k)=>'<option value="'+esc(o)+'" '+(val===o?'selected':'')+'>'+esc(b.options[k])+'</option>').join('')+'</select>';
-  const msg=feedback?(key?'<span style="font-weight:700;color:'+(val===key?'#25643d':'#a52222')+'"> '+(val===key?'✓':'✗ '+esc(key))+'</span>':'<small> · GV chưa xác nhận</small>'):'';
+  const msg=feedback?(key?'<span style="font-weight:700;color:'+(gvCandidates(q).some(a=>String(a)===val)?'#25643d':'#a52222')+'"> '+(gvCandidates(q).some(a=>String(a)===val)?'✓':'✗ '+esc(key))+'</span>':'<small> · GV chưa xác nhận</small>'):'';
   return '<span style="display:inline-block;max-width:100%">('+t+') '+select+msg+'</span>';
  }).join('');
  return '<div class="gv-bank"><div style="border:1px solid #d8d1c2;border-radius:12px;padding:12px;margin:10px 0;background:#fff"><strong>Choose A–D</strong>'+bank+'</div><div style="line-height:1.8;overflow-wrap:anywhere;font-size:1.05em;padding:10px 2px">'+content+'</div></div>';
@@ -887,7 +929,7 @@ function gvMediaRepair(st,p,origin){
  return null;
 }
 
-function gvCorrections(workList,manualList,patches,grade) {
+function gvBaseCorrections(workList,manualList,patches,grade) {
  const works=[...workList], manuals=[...manualList], applied=[], rejected=[], promoted=[], clozeReady=gvClozePlan(workList,manualList,patches,grade);
  const idOf=x=>String(x?.id||'').replace(/^nm-/,'');
  const origin=new Map([...workList,...manualList].map(w=>[idOf(w),w]));
@@ -924,7 +966,8 @@ function gvCorrections(workList,manualList,patches,grade) {
     w.stations[p.station]={...st,context:p.newContext,questions:repl.map(x=>gvReplaceQuestion(qs[x.oldIndex],x))};done.push(p);continue;
    }
    if(p.kind==='question'){
-    if(!q||!Number.isInteger(p.station)||!Number.isInteger(p.question)||p.station<0||p.question<0||gvStable(q)!==gvStable(p.expected)||hasKey(q)||!gvValidReplacement(p.new)){rejected.push(keyOf(p)+' · câu hoặc dạng nhập gốc không khớp');continue;}
+    const reviewedAlternatives=!!(q&&p.reviewed===true&&p.repairAccepted===true&&q.type==='text'&&!q.manual&&typeof q.a==='string'&&q.a.includes('/')&&Array.isArray(q.accepted)&&q.accepted.length>=2&&p.new?.q===q.q&&p.new.type==='text'&&p.new.manual===false&&Array.isArray(p.new.accepted)&&p.new.accepted.length>=2&&p.new.accepted.includes(p.new.a));
+    if(!q||!Number.isInteger(p.station)||!Number.isInteger(p.question)||p.station<0||p.question<0||gvStable(q)!==gvStable(p.expected)||(hasKey(q)&&!reviewedAlternatives)||!gvValidReplacement(p.new)){rejected.push(keyOf(p)+' · câu hoặc dạng nhập gốc không khớp');continue;}
     qs[p.question]=gvReplaceQuestion(q,p.new);done.push(p);continue;
    }
    const valid=Number.isInteger(p.station)&&Number.isInteger(p.question)&&p.station>=0&&p.question>=0&&q&&q.q===p.stem&&eq(q.o,p.oldChoices)&&!hasKey(q)&&!q.opwPair&&!q.wb&&p.answers.every(a=>Array.isArray(a.choices)&&a.choices.length>=2&&a.choices.every(x=>typeof x==='string')&&typeof a.answer==='string'&&a.choices.filter(x=>x===a.answer).length===1)&&eq(p.answers.flatMap(a=>a.choices),p.oldChoices.map(cleanTrailing));
@@ -945,12 +988,12 @@ function gvCorrections(workList,manualList,patches,grade) {
  return {works,manuals,applied,rejected,promoted};
 }
 function gvEncodePack(pack){
- const b=new TextEncoder().encode(JSON.stringify(pack)),out=[],last=new Int32Array(65536);last.fill(-1);
+ const b=new TextEncoder().encode(JSON.stringify(pack)),out=[],last=new Int32Array(65536),prev=new Int32Array(b.length);last.fill(-1);prev.fill(-1);
  const h=i=>((b[i]*251+b[i+1])*251+b[i+2])&65535;
  for(let i=0;i<b.length;){const cp=out.length;out.push(0);let flags=0;
-  for(let bit=0;bit<8&&i<b.length;bit++){let len=0,dist=0;if(i+3<b.length){const j=last[h(i)];if(j>=0&&i-j<=65535){dist=i-j;while(len<258&&i+len<b.length&&b[j+len]===b[i+len])len++;}}
+  for(let bit=0;bit<8&&i<b.length;bit++){let len=0,dist=0;if(i+3<b.length){let j=last[h(i)],attempt=0;while(j>=0&&i-j<=65535&&attempt++<128){let n=0;if(len===0||b[j+len]===b[i+len]){while(n<258&&i+n<b.length&&b[j+n]===b[i+n])n++;if(n>len){len=n;dist=i-j;if(n===258||i+n===b.length)break;}}j=prev[j];}}
    if(len>=4){flags|=1<<bit;out.push(dist>>8,dist&255,len-3);}else{len=1;out.push(b[i]);}
-   for(let k=0;k<len&&i+k+2<b.length;k++)last[h(i+k)]=i+k;i+=len;
+   for(let k=0;k<len&&i+k+2<b.length;k++){const pos=i+k,key=h(pos);prev[pos]=last[key];last[key]=pos;}i+=len;
   }out[cp]=flags;
  }
  let str='';for(let i=0;i<out.length;i+=8192)str+=String.fromCharCode(...out.slice(i,i+8192));
@@ -969,7 +1012,133 @@ function gvDecodePack(raw){
  const d=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(out));if(d.schema!==2||d.grade!==p.grade)throw Error('Gói nén sai lớp');return d;
 }
 
-function gvPatches(rows,grade){const values=rows.filter(r=>typeof r.gvVerified==='string');if(values.length!==1)return [];try{const d=gvDecodePack(values[0].gvVerified);return [1,2].includes(d.schema)&&d.grade===grade&&Array.isArray(d.patches)?d.patches:[]}catch{return []}}
+/* Additional teacher fixes are bound to the effective station after older corrections. */
+function gvCorrections(workList,manualList,patches,grade){
+ const prior=(patches||[]).filter(x=>x?.kind!=='verifiedRows'),out=gvBaseCorrections(workList,manualList,prior,grade);
+ const newer=(patches||[]).filter(x=>x?.kind==='verifiedRows');
+ const byKey=new Set(),promotable=new Set();
+ const text=(x,n)=>typeof x==='string'&&x.trim().length>0&&x.length<=n;
+ const idOf=w=>String(w?.id||'').replace(/^nm-/,'');
+ for(const p of newer){
+  const key=p.id+'|'+p.station;
+  try{
+   if(p.g!==grade||!text(p.id,200)||!Number.isInteger(p.station)||p.station<0||byKey.has(key))throw Error('trùng vị trí');
+   byKey.add(key);
+   const matches=[...out.works,...out.manuals].filter(w=>idOf(w)===p.id);
+   const w=matches[0],st=w?.stations?.[p.station],qs=st?.questions;
+   if(matches.length!==1||!Array.isArray(qs)||gvHash([st.context,qs])!==p.expectedSha256)throw Error('đề hoặc đáp án gốc đã thay đổi');
+   if(!Array.isArray(p.changes)||!p.changes.length||p.changes.length>qs.length||('context'in p&&typeof p.context!=='string')||(p.context||'').length>60000||('title'in p&&!text(p.title,600)))throw Error('sai nội dung nhóm câu');
+   const changes=new Map(p.changes);
+   if(changes.size!==p.changes.length||[...changes.keys()].some(i=>!Number.isInteger(i)||i<0||i>=qs.length))throw Error('sai vị trí câu');
+   let count=0;
+   const questions=qs.flatMap((old,i)=>{
+    if(!changes.has(i))return [old];
+    const r=changes.get(i);
+    if(!r||typeof r!=='object')throw Error('thiếu câu');
+    if(r.remove===true&&Object.keys(r).length===1)return [];
+    const rows=r.rows||[r];if(!Array.isArray(rows)||!rows.length||rows.length>100)throw Error('sai nhóm câu');
+    return rows.map(x=>{
+     const q=x.q??old.q,o=x.o??(old.type==='mc'&&!r.rows?old.o:[]),a=x.a;
+     const mc=Array.isArray(o)&&o.length>0,accepted=x.accepted||[];
+     if(!text(q,12000)||!text(a,1000)||!Array.isArray(o)||!Array.isArray(accepted)||accepted.length>50||!accepted.every(v=>text(v,1000))||('gvFormat'in x&&!['order','sentence'].includes(x.gvFormat)))throw Error('sai định dạng câu '+(i+1));
+     if(mc&&(o.length<2||o.length>150||!o.every(y=>text(y,4000))||new Set(o).size!==o.length||![a,...accepted].every(y=>o.includes(y))))throw Error('đáp án ngoài lựa chọn ở câu '+(i+1));
+     if(st.gvBank&&(!mc||r.rows||o.join('')!==old.o.join('')))throw Error('sai bảng lựa chọn');
+     const result={...old,q,a,type:mc?'mc':'text',o,manual:false,gvVerified:true};
+     for(const k of ['accepted','accept','g9Answers','gvFormat'])delete result[k];
+     if(!mc)delete result.dropdown;
+     if(accepted.length)result.accepted=[...new Set([a,...accepted])];
+     if(x.gvFormat)result.gvFormat=x.gvFormat;
+     if(x.q&&x.q!==old.q&&old.context&&'context'in p)delete result.context;
+     count++;return result;
+    });
+   });
+   if(!questions.length||questions.length>600)throw Error('số câu không hợp lệ');
+   const next={...w,stations:[...w.stations]},station={...st,questions};
+   if('context'in p){
+    station.context=p.context;
+    if(st.gvBank&&p.context!==st.context){
+     const cut=p.context.lastIndexOf('\n\n'),passage=p.context.slice(0,cut);
+     const lines=p.context.slice(cut+2).trim().split('\n');
+     const options=st.gvBank.perBlank?lines.map(x=>x.replace(/^\d+\.\s*/,'').split(' | ')):lines;
+     const valid=cut>0&&options.length===questions.length&&(!st.gvBank.perBlank||options.every(x=>x.length===4))&&[...passage.matchAll(/\((\d+)\)\s*_{6}(?!_)/g)].length===questions.length;
+     if(valid)station.gvBank={...st.gvBank,passage,options};else delete station.gvBank;
+    }
+   }
+   if(p.title){
+    station.title=p.title;station.name=p.title;
+    if(next.stations.length===1){const prefix=String(w.title||'').split(' · ')[0];next.title=(!p.title.includes(' · ')&&String(w.title||'').includes(' · ')?prefix+' · ':'')+p.title;}
+   }
+   next.stations[p.station]=station;
+   const list=out.works.includes(w)?out.works:out.manuals;
+   list[list.indexOf(w)]=next;if(list===out.manuals)promotable.add(p.id);
+   out.applied.push({id:p.id,station:p.station,count});
+  }catch(e){out.rejected.push(key+' · '+e.message)}
+ }
+ for(const id of promotable){
+  const i=out.manuals.findIndex(w=>idOf(w)===id),w=out.manuals[i];
+  if(!w?.stations?.length||!w.stations.every(s=>s.questions?.length&&s.questions.every(q=>!q.manual&&String(q.a??'').trim())))continue;
+  out.manuals.splice(i,1);out.works.push({...w,cat:'grade'+grade,section:'unit',manualAll:false,title:String(w.title||'').replace(/\s*[·–-]?\s*Luyện tập (?:chưa chấm(?: điểm)?|· cần giáo viên chấm)/gi,'').trim()+' · Bài bổ sung'});out.promoted.push(id);
+ }
+ return out;
+}
+function gvDictionary(ds,ids){
+ const sel=new Set(ids),pieces=[];
+ for(const w of [...ds.works,...ds.manuals].filter(w=>sel.has(w.id)).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
+   for(const st of w.stations){
+    if(st.context)pieces.push(st.context);
+    for(const q of st.questions)pieces.push(q.q,...(q.o||[]));
+   }
+ }
+ return pieces.join('\n');
+}
+// Reconstruct a private teacher pack from its original curriculum. Validate before use.
+async function gvOpenPack(raw,rows){
+ const p=JSON.parse(raw);
+ if(p.schema!==4)return gvDecodePack(raw);
+ const bad=()=>{throw Error('Bản sửa không khớp kho gốc. Vui lòng xuất lại worksheet.')};
+ if(p.encoding!=='gzip-delta'||typeof p.data!=='string'||p.data.length>80000||!Number.isInteger(p.size)||p.size<=0||p.size>2000000||![6,7,8,9].includes(p.grade))bad();
+ if(typeof DecompressionStream!=='function')throw Error('Cần trình duyệt hỗ trợ giải nén. Hãy cập nhật Chrome hoặc Safari.');
+ const bytes=Uint8Array.from(atob(p.data),c=>c.charCodeAt(0));
+ const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+ const result=new Uint8Array(p.size);let offset=0;
+ for(;;){const {done,value}=await stream.read();if(done)break;if(offset+value.length>p.size){await stream.cancel();bad()}result.set(value,offset);offset+=value.length;}
+ if(offset!==p.size)bad();
+ const [ids,parts]=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(result));
+ if(!Array.isArray(ids)||!Array.isArray(parts)||parts.length%3!==1||parts.length>200000)bad();
+ const ds=gvRawDataset(rows,p.grade),dict=gvDictionary(ds,ids);
+ let text='';
+ for(let i=0;i<parts.length;i+=3){
+  if(typeof parts[i]!=='string')bad();
+  text+=parts[i];
+  if(i+1<parts.length){
+   const k=parts[i+1],n=parts[i+2];
+   if(!Number.isInteger(k)||k<0||!Number.isInteger(n)||n<=0||k+n>dict.length)bad();
+   text+=dict.slice(k,k+n);
+  }
+  if(text.length>2000000)bad();
+ }
+ const d=JSON.parse(text);
+ if(d.schema!==2||d.grade!==p.grade||!Array.isArray(d.patches))bad();
+ // The full pack checksum covers all expected station checksums. Rebuild them
+ // from the previous verified snapshot before comparing with the saved checksum.
+ const base=gvBaseCorrections(ds.works,ds.manuals,d.patches.filter(x=>x.kind!=='verifiedRows'),p.grade);
+ if(base.rejected.length)bad();
+ const indexed=new Map([...base.works,...base.manuals].map(w=>[String(w.id).replace(/^nm-/,''),w]));
+ for(const x of d.patches.filter(x=>x.kind==='verifiedRows')){
+   const st=indexed.get(x.id)?.stations?.[x.station];if(!st)bad();
+   x.expectedSha256=gvHash([st.context,st.questions]);
+ }
+ if(gvHash(d)!==p.sha)bad();
+ return d;
+}
+async function gvPatches(rows,grade){
+ const values=rows.filter(r=>r.gvVerified);
+ if(!values.length)return [];
+ if(values.length!==1)throw Error('Kho có nhiều bản sửa chưa hợp nhất.');
+ const d=await gvOpenPack(values[0].gvVerified,rows);
+ if(![1,2].includes(d.schema)||d.grade!==grade||!Array.isArray(d.patches))throw Error('Gói đáp án sai lớp.');
+ return d.patches;
+}
 function gvRawDataset(rows,grade){const groups=new Map();for(const r of rows){if(!/^\d+$|^v2-\d+$/.test(r.id))continue;const k=r.id.startsWith('v2-')?'v2':'legacy';if(!groups.has(k))groups.set(k,[]);groups.get(k).push(r);}
  const works=[],manuals=[];for(const [k,rs] of groups){const sorted=rs.sort((a,b)=>a.index-b.index);if(sorted.some((r,i)=>r.index!==i||typeof r.payload!=='string'))throw Error('Gói dữ liệu gốc bị thiếu phần');const d=JSON.parse(sorted.map(r=>r.payload).join(''));const fix=x=>k==='v2'?{...x,id:String(x.id).startsWith('v2-')?x.id:'v2-'+x.id,version:2}:x;works.push(...(d.worksheets||[]).filter(w=>w.cat==='grade'+grade).map(fix));manuals.push(...(d.globals?.['G'+grade+'_MANUAL']||[]).map(fix))}
  return {works,manuals};
@@ -984,7 +1153,7 @@ function gvExportCurriculumButton(el,adapter){
    s.textContent='Đang đọc kho worksheet lớp '+g+'…';
    const rows=await adapter.rows(g),dataset=gvRawDataset(rows,g);
    if(!dataset.works.length&&!dataset.manuals.length)throw Error('Không tìm thấy worksheet lớp '+g+'.');
-   grades[g]={works:dataset.works,manuals:dataset.manuals,verifiedOverlay:gvPatches(rows,g)};
+   grades[g]={works:dataset.works,manuals:dataset.manuals,verifiedOverlay:await gvPatches(rows,g)};
   }
   if(!adapter.allowed())throw Error('Phiên quản trị đã hết hạn.');
   const data={schema:1,site:location.hostname,exportedAt:new Date().toISOString(),scope:'worksheet only; private admin data',grades};
@@ -994,7 +1163,7 @@ function gvExportCurriculumButton(el,adapter){
 }
 function gvMountPanel(container,adapter){
  if(!adapter.allowed()||document.getElementById('gv-repair-panel'))return;
- const el=document.createElement('section');el.className=adapter.cls;el.id='gv-repair-panel';el.innerHTML='<h2>Đối chiếu đáp án GV <small>· Bản 2</small></h2><p>Nhập tệp bản sửa riêng cho lớp 6–9. Mọi câu phải khớp bản gốc; bản sửa cũ được giữ nguyên. Không sửa bài đã giao hoặc dữ liệu trả lời đã nộp.</p><input type="file" id="gv-file" accept=".json,application/json"><button type="button" id="gv-preview">Kiểm tra bản sửa</button> <button type="button" id="gv-apply" disabled>Lưu bản đã xác nhận</button><pre id="gv-status" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status"></pre>';container.prepend(el);
+ const el=document.createElement('section');el.className=adapter.cls;el.id='gv-repair-panel';el.innerHTML='<h2>Đối chiếu đáp án GV</h2><p><a href="/dong-bo-worksheet-lop2-9.html" class="btn green">Đồng bộ worksheet · Nhập tệp Bản 4 →</a></p><details><summary>Công cụ đối chiếu cũ · Bản 2</summary><p>Nhập tệp bản sửa riêng cho lớp 6–9. Mọi câu phải khớp bản gốc; bản sửa cũ được giữ nguyên. Không sửa bài đã giao hoặc dữ liệu trả lời đã nộp.</p><input type="file" id="gv-file" accept=".json,application/json"><button type="button" id="gv-preview">Kiểm tra bản sửa</button> <button type="button" id="gv-apply" disabled>Lưu bản đã xác nhận</button><pre id="gv-status" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status"></pre></details>';container.prepend(el);
  const file=el.querySelector('#gv-file'),preview=el.querySelector('#gv-preview'),apply=el.querySelector('#gv-apply'),status=el.querySelector('pre');let pending=null;gvExportCurriculumButton(el,adapter);
  const key=p=>p.id+'|'+p.station+'|'+(p.kind==='station'?'station':p.question);
  const allowed=()=>{if(!adapter.allowed())throw Error('Phiên quản trị đã hết hạn.')};
@@ -1028,7 +1197,7 @@ function gvMountPanel(container,adapter){
  }
  file.onchange=()=>{pending=null;apply.disabled=true;status.textContent=''};
  preview.onclick=async()=>{pending=null;apply.disabled=true;preview.disabled=true;try{allowed();if(!file.files?.[0])throw Error('Chọn tệp bản sửa');const raw=await file.files[0].text();if(raw.length>2000000)throw Error('Tệp quá lớn');const payload=JSON.parse(raw),x=await validate(payload);pending={payload,...x};status.textContent=x.messages.join('\n')+'\nTất cả khớp. Có thể lưu; bản sửa cũ được bảo toàn.';apply.disabled=false;}catch(e){status.textContent='Chưa thể lưu: '+(e.message||e.code||e);pending=null;}finally{preview.disabled=false}};
- apply.onclick=async()=>{if(!pending||!adapter.allowed()||!confirm('Lưu toàn bộ bản sửa đã kiểm tra vào thư viện riêng? Bài đã giao và điểm cũ không thay đổi.'))return;apply.disabled=true;preview.disabled=true;file.disabled=true;try{const x=await validate(pending.payload);allowed();await adapter.saveMany(x.plans);for(const p of x.plans){const after=await adapter.rows(p.grade);if(after.find(r=>r.id===p.target)?.gvVerified!==p.raw)throw Error('Chưa xác nhận được lớp '+p.grade+' sau lưu.')}status.textContent=x.messages.join('\n')+'\nĐã lưu và đọc lại chính xác cả '+x.plans.length+' khối lớp. Tải lại trang để áp dụng.';pending=null;}catch(e){status.textContent+='\nChưa xác nhận lưu: '+(e.message||e.code||e)}finally{preview.disabled=false;file.disabled=false}};
+ apply.onclick=async()=>{if(!pending||!adapter.allowed()||!confirm('Lưu toàn bộ bản sửa đã kiểm tra vào thư viện riêng? Bài đã giao và điểm cũ không thay đổi.'))return;apply.disabled=true;preview.disabled=true;file.disabled=true;try{const x=await validate(pending.payload);allowed();await adapter.saveMany(x.plans);importedCache.clear();for(const p of x.plans){const after=await adapter.rows(p.grade);if(after.find(r=>r.id===p.target)?.gvVerified!==p.raw)throw Error('Chưa xác nhận được lớp '+p.grade+' sau lưu.')}status.textContent=x.messages.join('\n')+'\nĐã lưu và đọc lại chính xác cả '+x.plans.length+' khối lớp. Tải lại trang để áp dụng.';pending=null;}catch(e){status.textContent+='\nChưa xác nhận lưu: '+(e.message||e.code||e)}finally{preview.disabled=false;file.disabled=false}};
 }
 
 const auditPaint=paint;paint=function(){auditPaint();mountAudit();if(adminOK&&route()==='quan-ly')gvMountPanel(root,{allowed:()=>adminOK,cls:'access-block',rows:g=>listDocs(F.collection(db,'curriculumImports','grade'+g,'tasks')),saveMany:plans=>F.runTransaction(db,async tx=>{const refs=plans.map(p=>F.doc(db,'curriculumImports','grade'+p.grade,'tasks',p.target)),snaps=await Promise.all(refs.map(r=>tx.get(r)));if(!adminOK)throw Error('Không còn quyền quản trị.');snaps.forEach((s,i)=>{if(!s.exists()||(s.data().gvVerified||'')!==plans[i].oldRaw||s.data().payload!==plans[i].oldPayload)throw Error('Kho đề đã thay đổi. Kiểm tra lại.');});refs.forEach((r,i)=>tx.update(r,{gvVerified:plans[i].raw}));})})};
