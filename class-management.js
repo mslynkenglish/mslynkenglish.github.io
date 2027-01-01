@@ -1603,6 +1603,19 @@ const staffToggle=document.createElement('button');
 staffToggle.type='button';staffToggle.className='staff-menu-toggle';staffToggle.textContent='☰  Tác vụ giáo viên';
 staffToggle.setAttribute('aria-expanded','false');staffToggle.setAttribute('aria-controls','staffTaskMenu');
 staffBar.querySelector('.wrap').prepend(staffToggle);
+const staffLibraryMenu=document.createElement('details');
+staffLibraryMenu.className='staff-library-menu';staffLibraryMenu.open=true;
+staffLibraryMenu.innerHTML='<summary>Thư viện học liệu</summary><a data-staff-library="thcs" href="#thcs">THCS <small>Lớp 6–9</small></a><a data-staff-library="thpt" href="#thpt">THPT <small>Lớp 10–12</small></a><a data-staff-library="ngu-phap" href="#ngu-phap">Khóa học ngữ pháp</a>';
+staffToggle.after(staffLibraryMenu);
+staffStyle.textContent+=`
+.staff-library-menu{border:1px solid #d2d9be;background:#fffdf7;border-radius:12px;padding:7px 9px;margin:0 0 6px;overflow:hidden}
+.staff-library-menu summary{cursor:pointer;font-weight:800;color:#39551c;padding:7px 5px}
+.staff-library-menu a{display:block;padding:10px 8px;color:#39551c;text-decoration:none;font-weight:750;border-radius:8px;line-height:1.3}
+.staff-library-menu a small{display:block;font-weight:600;color:#6a7758;font-size:.77rem;margin-top:2px}
+.staff-library-menu a:hover,.staff-library-menu a[aria-current="page"]{background:#fff0aa;color:#542b12}
+@media(max-width:999px){.ms-staff-nav:not(.staff-menu-open) .staff-library-menu{display:none}}
+`;
+staffLibraryMenu.addEventListener('click',e=>{if(e.target.closest('a')&&window.matchMedia('(max-width:999px)').matches)staffMenuOpen(false)});
 function staffMenuOpen(open){staffBar.classList.toggle('staff-menu-open',open);staffToggle.setAttribute('aria-expanded',String(open))}
 staffToggle.addEventListener('click',()=>staffMenuOpen(!staffBar.classList.contains('staff-menu-open')));
 staffBar.addEventListener('keydown',event=>{if(event.key==='Escape'&&staffBar.classList.contains('staff-menu-open')){staffMenuOpen(false);staffToggle.focus()}});
@@ -1611,6 +1624,9 @@ if(typeof ResizeObserver==='function')new ResizeObserver(staffMeasureHeader).obs
 window.addEventListener('resize',staffMeasureHeader,{passive:true});staffMeasureHeader();
 function staffSyncNav(){
  staffTop.hidden=!adminOK;staffBar.hidden=!adminOK;staffGuestNav.hidden=adminOK;if(!adminOK)staffMenuOpen(false);staffMeasureHeader();
+ const loc=route(),grade=Number(loc.match(/^lop-(\d+)$/)?.[1]||0),section=grade>=6&&grade<=9?'thcs':grade>=10&&grade<=12?'thpt':loc;
+ for(const a of staffLibraryMenu.querySelectorAll('[data-staff-library]')){if(a.dataset.staffLibrary===section)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')}
+
  for(const b of [...staffHead.querySelectorAll('[data-staff-page]'),...staffBar.querySelectorAll('[data-staff-page]')]){
   const current=adminOK&&route()==='quan-ly'&&(b.dataset.staffPage===staffPage||staffPage==='detail'&&b.dataset.staffPage==='classes');
   if(current)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
@@ -1653,8 +1669,14 @@ function staffResults(g){
 function staffTeachers(){
  return '<section class="access-block"><h2>Tài khoản giáo viên</h2><div class="access-profile"><div><strong>Ms Lynk</strong><div class="access-meta">'+html(ADMIN)+'</div><span class="access-tag">Quản trị viên · Toàn quyền quản lý</span></div></div><p>Website này sử dụng một tài khoản giáo viên kiêm quản trị. Không cần bổ nhiệm thêm giáo viên theo lớp.</p><div class="access-actions">'+btn('passwordReset','Đặt/đổi mật khẩu qua email','secondary')+btn('logoutAdmin','Đăng xuất','secondary')+'</div></section>';
 }
+const staffCurriculumFolders=[
+ {id:'thcs',title:'THCS',desc:'Lớp 6–9',tone:'gold',cover:'thcs'},
+ {id:'thpt',title:'THPT',desc:'Lớp 10–12',tone:'green',cover:'thpt'},
+ {id:'ngu-phap',title:'Khóa học ngữ pháp',desc:'Ngữ pháp tiếng Anh',tone:'brown',cover:'grammar'}
+];
 function staffMaterials(){
- return '<section class="access-block"><div class="access-top"><h2>Thư viện chương trình</h2><a class="access-link secondary" href="#">Mở thư viện</a></div><div class="staff-programs">'+programs.map(p=>'<a href="#'+html(p.id)+'">'+html(p.name)+'</a>').join('')+'</div><p class="access-note">Mở chương trình để xem từ vựng, ngữ pháp và worksheet. Chọn lớp bên dưới để quản lý phiếu và giao bài.</p></section>';
+ const folders=staffCurriculumFolders.map(p=>'<a href="#'+html(p.id)+'" class="folder-card group-card '+html(p.tone)+'"><div class="group-cover cover-'+html(p.cover)+'" aria-hidden="true"></div><div class="card-info"><div><h3>'+html(p.title)+'</h3><p>'+html(p.desc)+'</p></div><span class="open-label">Mở</span></div></a>').join('');
+ return '<section class="access-block"><div class="access-top"><h2>Thư viện chương trình</h2><a class="access-link secondary" href="#">Mở thư viện</a></div><div class="folder-grid group-grid staff-curriculum">'+folders+'</div><p class="access-note">Chọn thư mục rồi mở lớp để xem từ vựng, ngữ pháp và worksheet. Chọn nhóm lớp bên dưới để quản lý phiếu và giao bài.</p></section>';
 }
 const staffOldPaintAdmin=paintAdmin;
 paintAdmin=function(){
