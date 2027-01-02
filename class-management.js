@@ -1920,4 +1920,20 @@ const previousAction=doAction;doAction=async function(action,id){
 };
 })();
 
+import './teacher-works-v1.js?v=1';
+globalThis.TeacherWorksV1.install({
+ root:'classGroups',
+ services:()=>({F,db:adminOK&&route()==='quan-ly'?db:studentDb}),
+ identity:()=>adminOK&&route()==='quan-ly'?'staff:'+adminAuth?.currentUser?.uid:route()==='lop-cua-toi'&&activeStudentProfile()&&studentAuth?.currentUser?.uid?'student:'+studentAuth.currentUser.uid+':'+activeStudentProfile().enrollmentId:'',
+ staff:()=>adminOK&&route()==='quan-ly',
+ classes:()=>groups.map(g=>({...g,active:!g.archived,program:g.program})),
+ selected:()=>selected,
+ roster:async cid=>(await getAll(db,'enrollments')).filter(s=>s.groupId===cid).map(s=>({id:s.id,name:s.studentName})),
+ legacy:async p=>(await getAll(db,'worksheetLibrary')).filter(w=>w.program===p&&w.kind!=='interactive'&&w.prompt),
+ student:()=>{const p=route()==='lop-cua-toi'&&activeStudentProfile();return p?{cid:p.groupId,sid:p.enrollmentId,name:p.studentName,className:p.groupName}:null},
+ examRunning:()=>!!currentWork&&['running','starting','loading'].includes(currentWork.status),
+ mount:()=>adminOK&&route()==='quan-ly'?root.querySelector('.ms-staff-panel .access-top .access-actions'):route()==='lop-cua-toi'?root.querySelector('#selectedStudentWork'):null
+});
+
+
 boot();
