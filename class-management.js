@@ -1927,8 +1927,8 @@ const previousAction=doAction;doAction=async function(action,id){
 boot();
 
 // Keep existing classes and assignments usable while the new Firestore rules roll out.
-import('./teacher-works-v1.js?v=4-folders').then(()=>{
- let check=null;
+import('./teacher-works-v1.js?v=4.1-folders').then(()=>{
+ let check=null,folderGroupsEpoch=-1;
  const staff=()=>staffView() && !!adminAuth?.currentUser?.uid;
  const profile=()=>route()==='lop-cua-toi' && studentAuth?.currentUser?.uid && activeStudentProfile();
  const identity=()=>{
@@ -1959,6 +1959,7 @@ import('./teacher-works-v1.js?v=4-folders').then(()=>{
    services:()=>({F,db:staff()?db:studentDb}),
    classes:()=>groups.map(g=>({...g,active:mgGroupActive(g)})),
    selected:()=>selected,
+   prepare:async()=>{if(fetched||folderGroupsEpoch===adminEpoch)return;const epoch=adminEpoch,rows=await getAll(db,'classGroups');if(adminOK&&epoch===adminEpoch){if(!fetched)groups=rows;folderGroupsEpoch=epoch;}},
    folders:()=>programs.some(p=>p.id===route())&&!document.getElementById('folderView')?.hidden?[{host:document.getElementById('folderView'),program:route()}]:[],
    roster:async cid=>(await listDocs(F.query(F.collection(db,'enrollments'),F.where('groupId','==',cid))))
      .sort(mgSort).map(s=>({id:s.id,name:s.studentName,removed:!mgVisible(s)})),
