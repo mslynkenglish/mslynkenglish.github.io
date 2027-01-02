@@ -42,9 +42,19 @@ function validate(w){
  const o=q.options;if(o.length<2||o.length>8||o.some(x=>!x.trim()||x.length>500)||new Set(o.map(norm)).size!==o.length||!keyList(q.key).every(k=>o.some(x=>norm(x)===norm(k))))throw Error("Câu "+(i+1)+": đáp án phải trùng với một lựa chọn.");
  }
  }
+ validateAudio(w);
  if(maxSize(w)>500000)throw Error("Phiếu quá lớn. Hãy chia nhỏ.");
 }
-const publicPart=w=>({title:w.title,unit:w.unit,prompt:w.prompt,questions:w.questions.map(({type,text,options})=>({type,text,options}))});
+const AUDIO_MAX=5*1024*1024,AUDIO_CHUNK=384*1024,AUDIO_COUNT=6;
+const audioTypes={mp3:"audio/mpeg",wav:"audio/wav",m4a:"audio/mp4"};
+const audioMime=name=>audioTypes[String(name).split(".").pop().toLowerCase()]||"";
+const audioItems=w=>Array.isArray(w.audio)?w.audio:[];
+function validateAudio(w){
+ const files=audioItems(w);
+ if(files.length>AUDIO_COUNT||files.reduce((n,f)=>n+f.size,0)>AUDIO_MAX)throw Error("Tối đa 6 file, tổng dung lượng 5 MB mỗi phiếu.");
+ if(files.some(f=>!Number.isInteger(f.start)||f.start<1||f.start>w.questions.length||!Number.isInteger(f.size)||f.size<1||f.size>AUDIO_MAX||!audioMime(f.name)||audioMime(f.name)!==f.mime||!(/^[a-f0-9]{32}$/).test(f.id)||f.parts!==Math.ceil(f.size/AUDIO_CHUNK)))throw Error("Kiểm tra vị trí câu và định dạng file nghe.");
+}
+const publicPart=w=>({title:w.title,unit:w.unit,prompt:w.prompt,questions:w.questions.map(({type,text,options})=>({type,text,options})),...(audioItems(w).length?{audio:audioItems(w).map(({id,name,mime,start,size,parts})=>({id,name,mime,start,size,parts}))}:{})});
 async function fileText(file){
  if(!file||file.size>8*1024*1024)throw Error("Chọn file tối đa 8 MB.");
  let name=file.name.toLowerCase(),s="";
@@ -97,13 +107,94 @@ function install(A){
  const rows=async(...p)=>(await fs().F.getDocsFromServer(col(...p))).docs.map(d=>({id:d.id,...d.data()}));
  const fresh=()=>global.crypto.randomUUID().replace(/-/g,"");
  const statusText=s=>status.textContent=s||"";
+ const objectUrls=new Set(), localFiles=new Map(), audioPermission=new Map();
+ const revokeAudio=()=>{body.querySelectorAll("audio").forEach(a=>{a.pause();a.removeAttribute("src");a.load()});for(const url of objectUrls)URL.revokeObjectURL(url);objectUrls.clear()};
+ const audioRef=(cid,kind,id,f,i)=>ref(cid,kind,id,"listeningChunksV1",f.id+"_"+i);
+ const loadAudio=async(f,origin)=>{
+   if(localFiles.has(f.id))return localFiles.get(f.id);
+   if(!origin?.id)throw Error("Không tìm thấy nguồn file nghe.");
+   const data=await Promise.all(Array.from({length:f.parts},(_,i)=>get(origin.cid,origin.kind,origin.id,"listeningChunksV1",f.id+"_"+i)));
+   if(data.some((d,i)=>!d||d.audioId!==f.id||d.part!==i||!d.bytes?.toUint8Array))throw Error("File nghe thiếu dữ liệu. Hãy liên hệ giáo viên.");
+   const blob=new Blob(data.map(d=>d.bytes.toUint8Array()),{type:f.mime});
+   if(blob.size!==f.size)throw Error("File nghe không đầy đủ.");
+   return blob;
+ };
+ const mediaOrigin=(w,kind="teacherWorksheetsV1")=>w.audioOrigin||{cid:w.cid||context.cid,kind,id:w.id};
+ const playable=async(blob)=>{
+   const url=URL.createObjectURL(blob),a=new Audio();
+   try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error("Không đọc được file nghe. Hãy thử MP3.")),10000);a.onloadedmetadata=()=>{clearTimeout(timer);resolve()};a.onerror=()=>{clearTimeout(timer);reject(Error("File không phát được. Hãy chọn MP3, WAV hoặc M4A hợp lệ."))};a.preload="metadata";a.src=url;});}
+   finally{a.removeAttribute("src");a.load();URL.revokeObjectURL(url)}
+ };
+ const putAudio=async(batch,w,cid,kind,id)=>{
+   const {F}=fs(),out=[];
+   for(const f of audioItems(w)){
+     const blob=await loadAudio(f,mediaOrigin(w));
+     if(!guard())throw Error("Phiên đăng nhập đã thay đổi.");
+     const meta={id:fresh(),name:f.name,mime:f.mime,start:f.start,size:f.size,parts:f.parts};
+     for(let i=0;i<meta.parts;i++){
+       const bytes=F.Bytes.fromUint8Array(new Uint8Array(await blob.slice(i*AUDIO_CHUNK,(i+1)*AUDIO_CHUNK).arrayBuffer()));
+       batch.set(audioRef(cid,kind,id,meta,i),{audioId:meta.id,part:i,bytes});
+     }
+     out.push(meta);
+   }
+   return out;
+ };
+ const audioMarkup=(f,editorMode=false)=>'<div class="tw-card tw-audio" data-tw-audio="'+esc(f.id)+'"><strong>🎧 '+esc(f.name)+'</strong><p class="tw-muted">'+(editorMode?"Gắn trước câu "+f.start:"Bài nghe từ câu "+f.start)+' · '+(f.size/1048576).toFixed(2)+' MB</p><button type="button" data-tw-play>Nghe / tải audio</button><audio controls controlsList="nodownload noremoteplayback" disableRemotePlayback preload="none" hidden style="width:100%;margin-top:7px"></audio><p role="status" class="tw-audio-status"></p></div>';
+ function bindAudio(w,origin){
+   body.querySelectorAll("[data-tw-audio]").forEach(box=>{
+    const f=audioItems(w).find(a=>a.id===box.dataset.twAudio);
+    const button=box.querySelector("[data-tw-play]"),a=box.querySelector("audio"),msg=box.querySelector(".tw-audio-status");
+    if(!f)return;button.onclick=async()=>{
+      if(!guard()||button.disabled)return;
+      button.disabled=true;msg.textContent="Đang tải bài nghe…";
+      try{const blob=await loadAudio(f,origin);if(!guard()||!box.isConnected)return;
+       const url=URL.createObjectURL(blob);objectUrls.add(url);a.src=url;a.hidden=false;msg.textContent="";button.hidden=true;body.querySelectorAll("audio").forEach(other=>{if(other!==a)other.pause()});
+       a.onerror=()=>{msg.textContent="Không phát được. Hãy tải lại audio.";button.hidden=false;button.disabled=false};
+       await a.play().catch(()=>{msg.textContent="Bấm nút Play để nghe."});
+      }catch(e){if(box.isConnected){msg.textContent="Chưa tải được bài nghe. Thử lại hoặc báo giáo viên.";button.disabled=false}}
+    };
+   });
+ }
+ function audioEditor(w){
+   return '<section class="tw-card"><h3>🎧 Listening Audio</h3><p class="tw-muted">MP3, WAV, M4A · tối đa 6 file, tổng 5 MB mỗi phiếu. Chọn câu bắt đầu của từng phần nghe.</p><label>Thêm file nghe<input id="tw-audio-file" type="file" multiple accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4"></label>'+audioItems(w).map((f,i)=>audioMarkup(f,true)+'<div class="tw-row"><label>Phát trước câu số <input type="number" min="1" max="'+w.questions.length+'" value="'+f.start+'" data-tw-audio-start="'+i+'"></label><button type="button" data-tw-audio-remove="'+i+'">Xóa file</button></div>').join("")+'</section>';
+ }
+ function bindAudioEditor(w){
+   bindAudio(w,mediaOrigin(w));
+   const input=body.querySelector("#tw-audio-file"),section=input.closest("section");
+   input.disabled=true;
+   const checkKey=context.uid+":"+w.cid;
+   const allowed=audioPermission.get(checkKey);
+   const enable=()=>{if(input.isConnected&&guard()&&editor===w)input.disabled=false};
+   if(allowed)enable();
+   else{const note=document.createElement("p");note.textContent="Đang kiểm tra quyền lưu file nghe…";note.className="tw-muted";section.append(note);
+     get(w.cid,"teacherWorksheetsV1","audio-permission-check","listeningChunksV1","probe")
+       .then(()=>{audioPermission.set(checkKey,true);note.remove();enable()})
+       .catch(()=>{if(note.isConnected)note.textContent="Chưa bật quyền lưu file nghe. Quản trị viên cần cập nhật Firebase Rules."});
+   }
+
+   body.querySelector("#tw-audio-file").onchange=e=>op(async()=>{
+     const files=[...e.target.files],old=audioItems(w);e.target.value="";
+     if(old.length+files.length>AUDIO_COUNT||old.reduce((n,f)=>n+f.size,0)+files.reduce((n,f)=>n+f.size,0)>AUDIO_MAX)throw Error("Tối đa 6 file, tổng 5 MB. Nén file sang MP3 hoặc chia phiếu.");
+     const added=[];
+     for(const file of files){const name=file.name.trim().slice(-180),mime=audioMime(name);if(!mime||!file.size)throw Error("Chỉ hỗ trợ MP3, WAV, M4A.");
+       const blob=new Blob([file],{type:mime});await playable(blob);if(!guard()||editor!==w)return;
+       const f={id:fresh(),name,mime,start:1,size:file.size,parts:Math.ceil(file.size/AUDIO_CHUNK)};
+       added.push([f,blob]);
+     }
+     for(const [f,blob] of added)localFiles.set(f.id,blob);
+     w.audio=[...old,...added.map(x=>x[0])];renderEditor();statusText("Đã thêm file nghe. Bấm Nghe để kiểm tra rồi lưu phiếu.");
+   });
+   body.querySelectorAll("[data-tw-audio-start]").forEach(el=>el.onchange=()=>{audioItems(w)[+el.dataset.twAudioStart].start=Number(el.value)});
+   body.querySelectorAll("[data-tw-audio-remove]").forEach(b=>b.onclick=()=>{const old=audioItems(w)[+b.dataset.twAudioRemove];localFiles.delete(old.id);w.audio=audioItems(w).filter(f=>f!==old);renderEditor()});
+ }
+
  const fail=e=>{console.warn("Teacher worksheet",e?.code||e?.name);statusText(e?.code==="permission-denied"?"Chưa được cấp quyền phiếu mới. Quản trị viên cần bổ sung Rules Firebase đúng website. Phiếu cũ không bị ảnh hưởng.":e?.message||"Chưa thực hiện được.")};
  const guard=()=>dialog.open&&!!context&&A.identity()===context.uid&&((mode==="staff")===!!A.staff());
  const same=(ticket)=>guard()&&ticket===epoch;
- const set=(name,markup)=>{if(!guard())return;view=name;body.innerHTML=markup;if(name!=="editor")dialog.scrollTop=0;statusText("");dialog.querySelector("[data-tw-back]").disabled=!stack.length};
+ const set=(name,markup)=>{if(!guard())return;view=name;revokeAudio();body.innerHTML=markup;if(name!=="editor")dialog.scrollTop=0;statusText("");dialog.querySelector("[data-tw-back]").disabled=!stack.length};
  const on=(sel,fn)=>body.querySelector(sel)?.addEventListener("click",fn);
  const nav=async(fn,back=true)=>{if(!guard())return;if(back&&view)stack.push(view);let token=++epoch;statusText("Đang tải…");try{await fn(token)}catch(e){if(same(token))fail(e)}};
- const op=async(fn)=>{if(busy||!guard())return;const owner=context;busy=true;try{await fn()}catch(e){if(guard()&&owner===context)fail(e)}finally{if(owner===context)busy=false}};
+ const op=async(fn)=>{if(busy||!guard())return;const owner=context;busy=true;const locked=view==="editor"?[...body.querySelectorAll("input,textarea,select,button")].filter(el=>!el.disabled):[];locked.forEach(el=>el.disabled=true);try{await fn()}catch(e){if(guard()&&owner===context)fail(e)}finally{if(owner===context){busy=false;locked.forEach(el=>{if(el.isConnected)el.disabled=false})}}};
  const activeClasses=()=>A.classes().filter(c=>c.active&&!c.archived);
  const groupsOf=program=>activeClasses().filter(c=>c.program===program);
  const classOptions=(list,selected)=>list.map(c=>'<option value="'+esc(c.id)+'" '+(c.id===selected?'selected':'')+'>'+esc(c.name)+'</option>').join("");
@@ -123,14 +214,15 @@ function install(A){
  bindStaffNav();body.querySelectorAll("[data-tw-library]").forEach(b=>b.onclick=()=>op(async()=>{
  const w=all.flat().find(x=>x.id===b.dataset.wid&&x.cid===b.dataset.cid);if(!w||!guard())return;
  if(b.dataset.twLibrary==="0")return nav(async()=>preview(w));
- if(b.dataset.twLibrary==="1"||b.dataset.twLibrary==="2"){editor=structuredClone(w);if(b.dataset.twLibrary==="2"){editor.id="";editor.title=(editor.title+" (bản sao)").slice(0,160);editor.cid=context.cid}return nav(async()=>renderEditor())}
+ if(b.dataset.twLibrary==="1"||b.dataset.twLibrary==="2"){editor=structuredClone(w);editor.audioOrigin={cid:w.cid,id:w.id,kind:"teacherWorksheetsV1"};editor.originalAudio=audioItems(w).map(f=>({...f}));if(b.dataset.twLibrary==="2"){editor.id="";editor.title=(editor.title+" (bản sao)").slice(0,160);editor.cid=context.cid}return nav(async()=>renderEditor())}
  if(b.dataset.twLibrary==="3")return nav(async()=>assignForm(w));
  if(confirm("Ẩn phiếu này khỏi thư viện? Bài đã giao và kết quả cũ vẫn giữ nguyên.")){await fs().F.updateDoc(ref(w.cid,"teacherWorksheetsV1",w.id),{archived:true,updatedAt:stamp()});await nav(staffLibrary,false)}
  }));
  body.querySelectorAll("[data-tw-legacy]").forEach(b=>b.onclick=()=>{const w=legacy[+b.dataset.twLegacy];editor={id:"",cid:context.cid,program:context.program,title:w.title,unit:w.unit||"",prompt:w.prompt||"",keyText:"",questions:[{type:"manual",text:"Câu trả lời",options:[],key:""}]};nav(async()=>renderEditor())});
  }
  function renderEditor(){
- const w=editor;set("editor",'<h2>'+(w.id?"Sửa phiếu":"Tạo phiếu mới")+'</h2><p class="tw-muted">Đặt đáp án trong ô riêng bên dưới để học sinh chỉ thấy đề. Mọi chỉnh sửa chỉ áp dụng cho lần giao tiếp theo.</p><div class="tw-grid"><label>Tên phiếu<input id="tw-title" maxlength="160" value="'+esc(w.title)+'"></label><label>Unit / Chủ đề<input id="tw-unit" maxlength="160" value="'+esc(w.unit)+'"></label></div><label>Nội dung đề chung <textarea id="tw-prompt" rows="5">'+esc(w.prompt)+'</textarea></label><label>Nhập văn bản đề từ Word (.docx), PDF hoặc TXT<input type="file" id="tw-prompt-file" accept=".docx,.pdf,.txt"></label><label>Đáp án GV / hướng dẫn chấm riêng<textarea id="tw-keytext" rows="4">'+esc(w.keyText)+'</textarea></label><label>Nhập văn bản đáp án từ Word, PDF, TXT<input type="file" id="tw-key-file" accept=".docx,.pdf,.txt"></label><p class="tw-muted">Tệp nhập chỉ lấy văn bản; ảnh, bảng phức tạp và PDF scan cần kiểm tra lại. Điền đáp án đúng từng câu để tự chấm.</p><div class="tw-row"><button id="tw-create-numbered" type="button">Tạo ô trả lời theo số câu</button><button id="tw-apply-key" type="button">Điền đáp án theo số câu</button></div><div id="tw-questions">'+w.questions.map((q,i)=>'<div class="tw-card" data-tw-q="'+i+'"><div class="tw-row"><strong>Câu '+(i+1)+'</strong><button type="button" data-tw-remove="'+i+'">Xóa câu</button></div><label>Dạng câu<select data-tw-field="type">'+[["mc","Trắc nghiệm"],["tf","Đúng / Sai"],["fill","Điền từ"],["manual","Tự luận / Viết lại câu"]].map(([v,n])=>'<option value="'+v+'" '+(q.type===v?'selected':'')+'>'+n+'</option>').join("")+'</select></label><label>Câu hỏi<textarea data-tw-field="text">'+esc(q.text)+'</textarea></label>'+(q.type==="mc"?'<label>Lựa chọn (mỗi dòng 1 đáp án)<textarea data-tw-field="options">'+esc(q.options.join("\n"))+'</textarea></label>':"")+'<label>'+(q.type==="manual"?"Đáp án mẫu / tiêu chí (không bắt buộc)":"Đáp án đúng (mỗi dòng một phương án được chấp nhận)")+'<textarea data-tw-field="key">'+esc(q.key)+'</textarea></label></div>').join("")+'</div><div class="tw-row"><button id="tw-add">＋ Thêm câu</button><button id="tw-preview">Xem trước</button><button id="tw-save" class="tw-primary">Lưu vào thư viện</button></div>');
+ const w=editor;set("editor",'<h2>'+(w.id?"Sửa phiếu":"Tạo phiếu mới")+'</h2><p class="tw-muted">Đặt đáp án trong ô riêng bên dưới để học sinh chỉ thấy đề. Mọi chỉnh sửa chỉ áp dụng cho lần giao tiếp theo.</p><div class="tw-grid"><label>Tên phiếu<input id="tw-title" maxlength="160" value="'+esc(w.title)+'"></label><label>Unit / Chủ đề<input id="tw-unit" maxlength="160" value="'+esc(w.unit)+'"></label></div><label>Nội dung đề chung <textarea id="tw-prompt" rows="5">'+esc(w.prompt)+'</textarea></label><label>Nhập văn bản đề từ Word (.docx), PDF hoặc TXT<input type="file" id="tw-prompt-file" accept=".docx,.pdf,.txt"></label><label>Đáp án GV / hướng dẫn chấm riêng<textarea id="tw-keytext" rows="4">'+esc(w.keyText)+'</textarea></label>'+audioEditor(w)+'<label>Nhập văn bản đáp án từ Word, PDF, TXT<input type="file" id="tw-key-file" accept=".docx,.pdf,.txt"></label><p class="tw-muted">Tệp nhập chỉ lấy văn bản; ảnh, bảng phức tạp và PDF scan cần kiểm tra lại. Điền đáp án đúng từng câu để tự chấm.</p><div class="tw-row"><button id="tw-create-numbered" type="button">Tạo ô trả lời theo số câu</button><button id="tw-apply-key" type="button">Điền đáp án theo số câu</button></div><div id="tw-questions">'+w.questions.map((q,i)=>'<div class="tw-card" data-tw-q="'+i+'"><div class="tw-row"><strong>Câu '+(i+1)+'</strong><button type="button" data-tw-remove="'+i+'">Xóa câu</button></div><label>Dạng câu<select data-tw-field="type">'+[["mc","Trắc nghiệm"],["tf","Đúng / Sai"],["fill","Điền từ"],["manual","Tự luận / Viết lại câu"]].map(([v,n])=>'<option value="'+v+'" '+(q.type===v?'selected':'')+'>'+n+'</option>').join("")+'</select></label><label>Câu hỏi<textarea data-tw-field="text">'+esc(q.text)+'</textarea></label>'+(q.type==="mc"?'<label>Lựa chọn (mỗi dòng 1 đáp án)<textarea data-tw-field="options">'+esc(q.options.join("\n"))+'</textarea></label>':"")+'<label>'+(q.type==="manual"?"Đáp án mẫu / tiêu chí (không bắt buộc)":"Đáp án đúng (mỗi dòng một phương án được chấp nhận)")+'<textarea data-tw-field="key">'+esc(q.key)+'</textarea></label></div>').join("")+'</div><div class="tw-row"><button id="tw-add">＋ Thêm câu</button><button id="tw-preview">Xem trước</button><button id="tw-save" class="tw-primary">Lưu vào thư viện</button></div>');
+ bindAudioEditor(w);
  on("#tw-apply-key",()=>{const updates=applyNumberedKey(w);if(!updates.length)return statusText("Không nhận dạng được đáp án theo số câu. Mỗi dòng ví dụ: 1. A");if(confirm("Điền "+updates.length+" đáp án nhận dạng được? Kiểm tra từng câu trước khi lưu.")){updates.forEach(([i,v])=>w.questions[i].key=v);renderEditor();statusText("Đã điền "+updates.length+" đáp án. Vui lòng kiểm tra.")}});
  on("#tw-create-numbered",()=>{const n=Number(prompt("Số câu trả lời (1–120)","20"));if(!Number.isInteger(n)||n<1||n>120)return;if(!confirm("Thay danh sách câu hỏi hiện tại bằng "+n+" ô trả lời? Đề chung và đáp án dạng văn bản được giữ nguyên."))return;w.questions=Array.from({length:n},(_,i)=>({type:"mc",text:"Trả lời câu "+(i+1)+" trong đề chung.",options:["A","B","C","D"],key:""}));renderEditor()});
  for(const [id,k] of [["title","title"],["unit","unit"],["prompt","prompt"],["keytext","keyText"]])body.querySelector("#tw-"+id).oninput=e=>w[k]=e.target.value;
@@ -140,17 +232,26 @@ function install(A){
  on("#tw-add",()=>{if(w.questions.length<120){w.questions.push(newQ());renderEditor()}});
  on("#tw-preview",()=>nav(async()=>{validate(w);preview(w,true)}));
  on("#tw-save",()=>op(async()=>{validate(w);if(!guard())return;const {F}=fs(),id=w.id||fresh(),fields={title:w.title.trim(),unit:w.unit.trim(),prompt:w.prompt,keyText:w.keyText,questions:w.questions,program:w.program,archived:false,updatedAt:stamp()};
- if(w.id){await F.updateDoc(ref(w.cid,"teacherWorksheetsV1",id),fields)}else await F.setDoc(ref(w.cid,"teacherWorksheetsV1",id),{...fields,createdAt:stamp()});
- if(!guard()||editor!==w)return;editor=null;stack=[];await nav(staffLibrary,false);statusText("Đã lưu phiếu vào thư viện.")}));
+ const batch=F.writeBatch(fs().db);
+ if(audioItems(w).length||w.originalAudio?.length){
+   statusText("Đang lưu file nghe…");
+   fields.audio=await putAudio(batch,w,w.cid,"teacherWorksheetsV1",id);
+   if(w.id)for(const f of w.originalAudio||[])for(let i=0;i<f.parts;i++)batch.delete(audioRef(w.cid,"teacherWorksheetsV1",id,f,i));
+ }
+ if(!guard()||editor!==w)return;
+ if(w.id)batch.update(ref(w.cid,"teacherWorksheetsV1",id),fields);else batch.set(ref(w.cid,"teacherWorksheetsV1",id),{...fields,createdAt:stamp()});
+ await batch.commit();
+ if(!guard()||editor!==w)return;editor=null;localFiles.clear();stack=[];await nav(staffLibrary,false);statusText("Đã lưu phiếu vào thư viện.")}));
  }
  function questionHTML(q,i,value="",disabled=false){return '<div class="tw-card"><strong>Câu '+(i+1)+'</strong><pre>'+esc(q.text)+'</pre>'+ (["mc","tf"].includes(q.type)?q.options.map((o,j)=>'<label class="tw-option"><input type="radio" name="q'+i+'" value="'+esc(o)+'" '+(o===value?'checked':'')+' '+(disabled?'disabled':'')+'>'+esc(o)+'</label>').join(""):'<label>Câu trả lời<textarea name="q'+i+'" maxlength="4000" '+(disabled?'readonly':'')+'>'+esc(value)+'</textarea></label>')+'</div>'}
- function paper(w,answers=[],disabled=false){return '<h2>'+esc(w.title)+'</h2><p class="tw-muted">'+esc(w.unit)+'</p><pre>'+esc(w.prompt)+'</pre>'+w.questions.map((q,i)=>questionHTML(q,i,answers[i],disabled)).join("")}
- function preview(w,fromEditor=false){set("preview",'<p class="tw-muted">Xem trước như học sinh · Không lưu câu trả lời.</p>'+paper(publicPart(w))+'<button id="tw-preview-back">‹ Quay lại</button>');on("#tw-preview-back",()=>{stack.pop();fromEditor?renderEditor():nav(staffLibrary,false)})}
+ function paper(w,answers=[],disabled=false){return '<h2>'+esc(w.title)+'</h2><p class="tw-muted">'+esc(w.unit)+'</p><pre>'+esc(w.prompt)+'</pre>'+w.questions.map((q,i)=>audioItems(w).filter(f=>f.start===i+1).map(f=>audioMarkup(f)).join("")+questionHTML(q,i,answers[i],disabled)).join("")}
+ function preview(w,fromEditor=false){set("preview",'<p class="tw-muted">Xem trước như học sinh · Không lưu câu trả lời.</p>'+paper(publicPart(w))+'<button id="tw-preview-back">‹ Quay lại</button>');bindAudio(w,mediaOrigin(w));on("#tw-preview-back",()=>{stack.pop();fromEditor?renderEditor():nav(staffLibrary,false)})}
  function assignForm(w){const date=new Date(Date.now()+7*86400000);date.setMinutes(date.getMinutes()-date.getTimezoneOffset());set("assign",'<h2>Giao bài · '+esc(w.title)+'</h2><label>Lớp nhận bài<select id="tw-target">'+classOptions(groupsOf(w.program),context.cid)+'</select></label><label>Hạn nộp<input type="datetime-local" id="tw-due" value="'+date.toISOString().slice(0,16)+'"></label><button class="tw-primary" id="tw-assign">Giao bài</button><p class="tw-muted">Hệ thống lưu riêng đề và đáp án tại thời điểm giao.</p>');
  on("#tw-assign",()=>op(async()=>{const owner=context,cid=body.querySelector("#tw-target").value,due=Date.parse(body.querySelector("#tw-due").value),F=fs().F;if(!groupsOf(w.program).some(c=>c.id===cid)||!Number.isFinite(due)||due<=Date.now())throw Error("Kiểm tra lớp và hạn nộp.");
  validate(w);if(!confirm("Giao phiếu cho "+activeClasses().find(c=>c.id===cid)?.name+"?"))return;
- const id=fresh(),batch=F.writeBatch(fs().db);
- batch.set(ref(cid,"teacherAssignmentsV1",id),{...publicPart(w),sourceId:w.id,sourceClass:w.cid,active:true,dueAt:F.Timestamp.fromMillis(due),createdAt:stamp()});
+ const id=fresh(),batch=F.writeBatch(fs().db),pub=publicPart(w);
+ if(audioItems(w).length){statusText("Đang lưu bản audio của bài giao…");pub.audio=await putAudio(batch,w,cid,"teacherAssignmentsV1",id);}
+ batch.set(ref(cid,"teacherAssignmentsV1",id),{...pub,sourceId:w.id,sourceClass:w.cid,active:true,dueAt:F.Timestamp.fromMillis(due),createdAt:stamp()});
  batch.set(ref(cid,"teacherAnswerKeysV1",id),{keys:w.questions.map(q=>q.key),keyText:w.keyText,createdAt:stamp()});
  if(!guard()||owner!==context)return;await batch.commit();if(!guard()||owner!==context)return;context.cid=cid;stack=[];await nav(staffAssigned,false);statusText("Đã giao bài.")}));
  }
@@ -187,7 +288,7 @@ function install(A){
  if(a?.status==="submitted"){
  const r=await get(p.cid,"teacherAssignmentsV1",w.id,"reviews",p.sid);if(!same(t))return;
  const answers=parseSubmission(a.answer,w.questions);if(!answers){set("studentWork","<p>Không thể đọc bài đã nộp. Hãy báo giáo viên kiểm tra.</p>");return}
- set("studentWork",'<div class="tw-student"><p>Đã nộp · '+(r?"Điểm "+r.score+"/"+r.total:"Chờ giáo viên công bố kết quả")+'</p>'+(r?'<p>Nhận xét: '+esc(r.comment)+'</p>':"")+paper(w,answers,true)+(r?'<h3>Chi tiết kết quả</h3>'+r.details.map((x,i)=>'<p>Câu '+(i+1)+': '+x.mark+'/1'+(r.showKey?' · Đáp án: '+esc((x.expected||[]).join(" / ")):"")+'</p>').join(""):"")+'</div>');return;
+ set("studentWork",'<div class="tw-student"><p>Đã nộp · '+(r?"Điểm "+r.score+"/"+r.total:"Chờ giáo viên công bố kết quả")+'</p>'+(r?'<p>Nhận xét: '+esc(r.comment)+'</p>':"")+paper(w,answers,true)+(r?'<h3>Chi tiết kết quả</h3>'+r.details.map((x,i)=>'<p>Câu '+(i+1)+': '+x.mark+'/1'+(r.showKey?' · Đáp án: '+esc((x.expected||[]).join(" / ")):"")+'</p>').join(""):"")+'</div>');bindAudio(w,mediaOrigin(w,'teacherAssignmentsV1'));return;
  }
  if(s.state==="locked"){set("studentWork","<h2>Bài đã khóa</h2><p>Liên hệ giáo viên để mở lại.</p>");return}
  if(!w.active||w.dueAt?.toMillis?.()<=Date.now()){set("studentWork","<p>Bài đã hết hạn.</p>");return}
@@ -195,12 +296,13 @@ function install(A){
  on("#tw-start",()=>op(async()=>{if(!confirm("Bắt đầu? Rời phiếu khi chưa nộp sẽ khóa bài."))return;const F=fs().F,token=fresh();s.state="starting";s.interrupted=false;
  await F.runTransaction(fs().db,async tx=>{const rr=attemptRef(s),snap=await tx.get(rr);if(snap.exists()&&snap.data().status!=="ready")throw Error("Bài không còn sẵn sàng.");tx.set(rr,{status:"running",token,updatedAt:stamp(),answer:""})});s.state="running";s.token=token;if(!guard()||session!==s||s.interrupted||document.hidden){await lock(s);if(guard()&&session===s)set("studentWork","<h2>Bài đã khóa</h2><p>Liên hệ giáo viên để mở lại.</p>");return;}
  set("studentWork",'<div class="tw-student"><form id="tw-paper">'+paper(w)+'<button class="tw-primary" type="submit">Nộp bài</button></form></div>');
+ bindAudio(w,mediaOrigin(w,"teacherAssignmentsV1"));
  body.querySelector("#tw-paper").onsubmit=e=>{e.preventDefault();op(async()=>{if(s.state!=="running"||document.hidden||!guard())throw Error("Bài đã khóa.");const f=new FormData(e.target),answers=w.questions.map((_,i)=>String(f.get("q"+i)||"").trim());if(answers.some(x=>!x))throw Error("Vui lòng trả lời đủ tất cả câu hỏi.");const answer=JSON.stringify(answers);if(answer.length>120000)throw Error("Bài làm quá dài.");if(!confirm("Nộp bài? Không thể sửa sau khi nộp."))return;
  await F.runTransaction(fs().db,async tx=>{const rr=attemptRef(s),snap=await tx.get(rr);if(s.state!=="running"||document.hidden||!guard()||!snap.exists()||snap.data().status!=="running"||snap.data().token!==s.token)throw Error("Bài đã bị khóa.");tx.update(rr,{status:"submitted",answer,updatedAt:stamp()})});s.state="submitted";if(!guard()||session!==s)return;await nav(t=>studentOpen(t,w),false);statusText("Đã nộp bài.")})};
  }));
  }
  function invalidate(){if(session?.state==="starting")session.interrupted=true;else if(session?.state==="running"){const s=session;void lock(s);if(dialog.open)set("studentWork","<h2>Bài đã khóa</h2><p>Em đã rời bài khi chưa nộp. Liên hệ giáo viên để mở lại.</p>")}}
- function cleanDialog(){epoch++;stack=[];context=null;session=null;editor=null;view="";mode="";busy=false;body.replaceChildren();statusText("");dialog.close()}
+ function cleanDialog(){revokeAudio();localFiles.clear();epoch++;stack=[];context=null;session=null;editor=null;view="";mode="";busy=false;body.replaceChildren();statusText("");dialog.close()}
  function close(){if(["running","starting"].includes(session?.state)){if(!confirm("Rời bài sẽ khóa bài. Tiếp tục?"))return;invalidate()}cleanDialog()}
  dialog.querySelector("[data-tw-close]").onclick=close;
  dialog.addEventListener("cancel",e=>{e.preventDefault();close()});
