@@ -39,7 +39,7 @@ async function loadAssigned(){
   catch(e){if(epoch===adminEpoch&&selected===g){assigned=[];assignmentError=errText(e);}}
 }
 async function loadLibrary(){
- try{worksheets=sortedWork(await getAll(db,"worksheetLibrary"));await loadAssigned();}
+ try{worksheets=sortedWork((await getAll(db,"worksheetLibrary")).filter(w=>!w.deleted&&!w.archived));await loadAssigned();}
  catch(e){worksheets=[];assigned=[];assignmentError=errText(e);}
 }
 function assignmentPanel(group){
@@ -1927,9 +1927,9 @@ const previousAction=doAction;doAction=async function(action,id){
 boot();
 
 // Keep existing classes and assignments usable while the new Firestore rules roll out.
-import('./teacher-works-v1.js?v=3-listening').then(()=>{
+import('./teacher-works-v1.js?v=4-folders').then(()=>{
  let check=null;
- const staff=()=>adminOK && route()==='quan-ly' && !!adminAuth?.currentUser?.uid;
+ const staff=()=>staffView() && !!adminAuth?.currentUser?.uid;
  const profile=()=>route()==='lop-cua-toi' && studentAuth?.currentUser?.uid && activeStudentProfile();
  const identity=()=>{
    if(staff())return 'staff:'+adminAuth.currentUser.uid;
@@ -1940,7 +1940,7 @@ import('./teacher-works-v1.js?v=3-listening').then(()=>{
    const uid=identity();
    if(!uid){check=null;return null}
    const teacher=staff();
-   const host=teacher?root.querySelector('.ms-staff-panel .access-top .access-actions'):root.querySelector('#selectedStudentWork');
+   const host=teacher?(route()==='quan-ly'?root.querySelector('.ms-staff-panel .access-top .access-actions'):null):root.querySelector('#selectedStudentWork');
    if(!host || !F)return null;
    const cid=teacher?(groups.find(g=>g.id===selected&&mgGroupActive(g))||groups.find(mgGroupActive))?.id:profile()?.groupId;
    if(!cid)return null;
@@ -1959,10 +1959,12 @@ import('./teacher-works-v1.js?v=3-listening').then(()=>{
    services:()=>({F,db:staff()?db:studentDb}),
    classes:()=>groups.map(g=>({...g,active:mgGroupActive(g)})),
    selected:()=>selected,
+   folders:()=>programs.some(p=>p.id===route())&&!document.getElementById('folderView')?.hidden?[{host:document.getElementById('folderView'),program:route()}]:[],
    roster:async cid=>(await listDocs(F.query(F.collection(db,'enrollments'),F.where('groupId','==',cid))))
      .sort(mgSort).map(s=>({id:s.id,name:s.studentName,removed:!mgVisible(s)})),
    legacy:async program=>(await listDocs(F.query(F.collection(db,'worksheetLibrary'),F.where('program','==',program))))
      .filter(w=>w.kind!=='interactive'&&w.prompt),
+   legacyState:async (w,remove)=>{requireAdmin();await F.updateDoc(doc(db,'worksheetLibrary',w.id),{deleted:remove,archived:remove,updatedAt:F.serverTimestamp()});await loadLibrary();if(route()==='quan-ly')paint();},
    student:()=>{const p=profile();return p?{cid:p.groupId,sid:p.enrollmentId,name:p.studentName,className:p.groupName}:null},
    examRunning:()=>studentProfileLocked()
  });
