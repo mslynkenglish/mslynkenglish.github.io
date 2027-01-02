@@ -237,6 +237,8 @@ const groups=[
 const gradeTones={6:'green',7:'gold',8:'brown',9:'gold',10:'green',11:'gold',12:'brown'};
 const grades=groups.flatMap(g=>(g.children||[]).map(n=>({id:'lop-'+n,name:'Lớp '+n,mark:String(n),desc:'Tiếng Anh lớp '+n,tone:gradeTones[n],parent:g.id})));
 const allPrograms=[...groups,...grades];
+// Preserve the explicit student landing route if a messaging app removes the fragment.
+if(!location.hash&&new URLSearchParams(location.search).get("view")==="student"){history.replaceState(null,"",location.pathname+location.search+"#lop-cua-toi");}
 window.msAccess={role:"guest",grants:[]};
 const accessView=document.getElementById("accessView");
 function permitted(p){return !!p.children||window.msAccess.role==="admin"||window.msAccess.grants.some(g=>g.program===p.id);}
@@ -299,6 +301,6 @@ window.addEventListener('hashchange',close);
 window.addEventListener('mslynk:auth',()=>{if(window.msAccess?.role==='admin')close();if(!window.msAccess?.grants?.length)document.getElementById('studentNav').textContent='Học sinh/Phụ huynh';});
 })();
 </script>
-<script type="module" src="./class-management.js?v=36-teacher-works-v1"></script>
+<script type="module" src="./class-management.js?v=37-student-link"></script>
 </body>
 </html>
