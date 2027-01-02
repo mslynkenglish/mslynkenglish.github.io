@@ -92,8 +92,7 @@ service cloud.firestore {
       return student() && exists(p) && validAccess(get(p).data.key,groupId,null);
     }
     function enrollmentMember(groupId,id) {
-      let p = /databases/$(database)/documents/sessions/$(request.auth.uid)/enrollmentAccess/$(id);
-      return student() && exists(p) && validAccess(get(p).data.key,groupId,id);
+      return student() && twEnrollment(groupId,id);
     }
     function accessDataOK() {
       return request.resource.data.keys().hasOnly(['key']) &&
@@ -192,8 +191,9 @@ service cloud.firestore {
           return /databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId);
         }
         function openAssignment() {
-          return exists(assignmentPath()) && get(assignmentPath()).data.active == true &&
-            get(assignmentPath()).data.dueAt is timestamp && request.time < get(assignmentPath()).data.dueAt;
+          let assignment = get(assignmentPath()).data;
+          return assignment.active == true &&
+            assignment.dueAt is timestamp && request.time < assignment.dueAt;
         }
         function progressPath(id) {
           return /databases/$(database)/documents/classGroups/$(groupId)/assignments/$(assignmentId)/progress/$(id);
@@ -203,6 +203,12 @@ service cloud.firestore {
         }
         function integrityRequired(id) {
           return get(assignmentPath()).data.get('integrityVersion',0) == 1 || exists(progressPath(id));
+        }
+        function submittedTogether(id) {
+          let before = get(progressPath(id)).data;
+          let after = getAfter(progressPath(id)).data;
+          return before.status == 'running' && after.status == 'submitted' &&
+            after.token == before.token && after.updatedAt == request.time;
         }
         function progressDataOK() {
           return request.resource.data.keys().hasOnly(['status','token','updatedAt']) &&
@@ -237,12 +243,7 @@ service cloud.firestore {
           allow get: if student() && enrollmentMember(groupId,enrollmentId);
           allow create: if student() && enrollmentMember(groupId,enrollmentId) &&
             openAssignment() &&
-            (!integrityRequired(enrollmentId) ||
-             (exists(progressPath(enrollmentId)) &&
-              get(progressPath(enrollmentId)).data.status == 'running' &&
-              getAfter(progressPath(enrollmentId)).data.status == 'submitted' &&
-              getAfter(progressPath(enrollmentId)).data.token == get(progressPath(enrollmentId)).data.token &&
-              getAfter(progressPath(enrollmentId)).data.updatedAt == request.time)) &&
+            (!integrityRequired(enrollmentId) || submittedTogether(enrollmentId)) &&
             request.resource.data.keys().hasOnly(['answer','submittedAt']) &&
             request.resource.data.keys().hasAll(['answer','submittedAt']) &&
             request.resource.data.answer is string &&
@@ -291,6 +292,106 @@ service cloud.firestore {
         getAfter(ticketPath(key)).data.usedAt == request.time;
       allow update, delete: if admin();
     }
+
+    // Ms Lynk - teacher worksheets v1
+    function twManage(cid) { return admin(); }
+    // Validate the active ticket, session grant, enrollment and class with one read per document.
+    function twEnrollment(cid,sid) {
+      let uid = request.auth.uid;
+      let key = get(/databases/$(database)/documents/sessions/$(uid)/enrollmentAccess/$(sid)).data.key;
+      let ticket = get(ticketPath(key)).data;
+      let enrollment = get(enrollPath(sid)).data;
+      return key is string && keyOK(key) && ticket.usedBy == uid &&
+        ticket.groupId == cid && ticket.enrollmentId == sid &&
+        exists(grantPath(uid,key)) && enrollment.currentTicket == key &&
+        enrollment.active == true && enrollment.groupId == cid &&
+        get(/databases/$(database)/documents/classGroups/$(cid)).data.get('archived',false) == false;
+    }
+    // Teacher-created worksheets. The original classroom collections are unchanged.
+    function twKey(cid,aid) {
+      return /databases/$(database)/documents/classGroups/$(cid)/teacherAnswerKeysV1/$(aid);
+    }
+    match /classGroups/{cid}/teacherWorksheetsV1/{wid} {
+      allow read: if twManage(cid);
+      allow create, update: if twManage(cid);
+      allow delete: if false;
+    }
+    match /classGroups/{cid}/teacherAnswerKeysV1/{aid} {
+      function twPairedKey() {
+        let d = request.resource.data;
+        let a = /databases/$(database)/documents/classGroups/$(cid)/teacherAssignmentsV1/$(aid);
+        return d.keys().hasOnly(['keys','keyText','createdAt']) &&
+          d['keys'] is list && d.keyText is string && d.createdAt == request.time &&
+          !exists(a) && getAfter(a).data.questions.size() == d['keys'].size();
+      }
+      allow read: if twManage(cid);
+      allow create: if twManage(cid) && twPairedKey();
+      allow update, delete: if false;
+    }
+    match /classGroups/{cid}/teacherAssignmentsV1/{aid} {
+      function twAssignment() {
+        return /databases/$(database)/documents/classGroups/$(cid)/teacherAssignmentsV1/$(aid);
+      }
+      function twAttempt(sid) {
+        return /databases/$(database)/documents/classGroups/$(cid)/teacherAssignmentsV1/$(aid)/attempts/$(sid);
+      }
+      function twOpen() {
+        let assignment = get(twAssignment()).data;
+        return assignment.active == true && assignment.dueAt > request.time;
+      }
+      function twShape() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['status','token','updatedAt','answer']) &&
+          d.keys().hasAll(['status','token','updatedAt','answer']) &&
+          d.token is string && d.token.matches('^[a-f0-9]{32}$') &&
+          d.answer is string && d.answer.size() <= 120000 &&
+          d.updatedAt == request.time;
+      }
+      allow read: if twManage(cid);
+      allow get, list: if student() && resource.data.active == true && groupMember(cid);
+      allow create: if twManage(cid) && request.resource.data.keys().hasOnly(
+        ['title','unit','prompt','questions','sourceId','sourceClass','active','dueAt','createdAt']) &&
+        request.resource.data.questions is list && request.resource.data.questions.size() > 0 &&
+        request.resource.data.questions.size() <= 120 && request.resource.data.active == true &&
+        request.resource.data.dueAt is timestamp && request.resource.data.dueAt > request.time &&
+        request.resource.data.createdAt == request.time && !exists(twKey(cid,aid)) &&
+        getAfter(twKey(cid,aid)).data['keys'].size() == request.resource.data.questions.size();
+      allow update: if twManage(cid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active']) &&
+        request.resource.data.active == false;
+      allow delete: if false;
+      match /attempts/{sid} {
+        allow read: if twManage(cid);
+        allow get: if student() && twEnrollment(cid,sid);
+        allow create: if student() && twEnrollment(cid,sid) && twOpen() && twShape() &&
+          request.resource.data.status == 'running' && request.resource.data.answer == '';
+        allow update: if student() && twEnrollment(cid,sid) && twShape() && (
+          (resource.data.status == 'ready' && twOpen() && request.resource.data.status == 'running' &&
+           request.resource.data.token != resource.data.token && request.resource.data.answer == '') ||
+          (resource.data.status == 'running' && request.resource.data.token == resource.data.token &&
+           ((request.resource.data.status == 'locked' && request.resource.data.answer == '') ||
+            (request.resource.data.status == 'submitted' && twOpen() && request.resource.data.answer.size() > 0)))
+        );
+        allow update: if twManage(cid) && twShape() && resource.data.status in ['running','locked'] &&
+          request.resource.data.status == 'ready' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt']);
+        allow delete: if false;
+      }
+      match /reviews/{sid} {
+        allow read: if twManage(cid);
+        allow get: if student() && twEnrollment(cid,sid) && exists(twAttempt(sid)) && get(twAttempt(sid)).data.status == 'submitted';
+        allow create, update: if twManage(cid) && exists(twAttempt(sid)) &&
+          get(twAttempt(sid)).data.status == 'submitted' && request.resource.data.keys().hasOnly(
+            ['score','total','marks','comment','showKey','details','publishedAt']) &&
+          request.resource.data.score is number && request.resource.data.total is int &&
+          request.resource.data.marks is map && request.resource.data.details is list &&
+          request.resource.data.details.size() == request.resource.data.total &&
+          request.resource.data.total == get(twAssignment()).data.questions.size() &&
+          request.resource.data.score >= 0 && request.resource.data.score <= request.resource.data.total &&
+          request.resource.data.comment is string && request.resource.data.comment.size() <= 3000 &&
+          request.resource.data.showKey is bool && request.resource.data.publishedAt == request.time;
+        allow delete: if false;
+      }
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }
