@@ -202,6 +202,7 @@ function install(A){
  const buttons='<div class="tw-row"><button type="button" data-tw-home>Danh sách phiếu</button><button type="button" data-tw-edit-new class="tw-primary">＋ Tạo phiếu mới</button><button type="button" data-tw-assigned>Bài đã giao / Kết quả</button></div>';
  function bindStaffNav(){on("[data-tw-home]",()=>nav(staffLibrary,false));on("[data-tw-edit-new]",()=>{editor={id:"",cid:context.cid,program:context.program,title:"",unit:"",prompt:"",keyText:"",questions:[newQ()]};nav(async()=>renderEditor(),true)});on("[data-tw-assigned]",()=>nav(staffAssigned));}
  async function staffLibrary(t){
+ if(A.prepare)await A.prepare();if(!same(t))return;
  const cs=activeClasses(),requested=context.program;
  const pref=cs.find(x=>x.id===context.cid&&(!requested||x.program===requested))||cs.find(c=>!requested||c.program===requested);
  if(!pref){set("library",'<h2>Worksheet do giáo viên tạo</h2><p>Chưa có nhóm lớp đang hoạt động trong chương trình này. Tạo nhóm lớp trước khi tạo phiếu.</p>');return}
