@@ -140,7 +140,8 @@ async function submitWork(data){
  const r=await F.getDocFromServer(ref);w.result=r.data();w.draft="";paint();message("Đã nộp bài cho giáo viên.");
 }
 
-function updateAccess(){window.msAccess={role:adminOK?"admin":grants.length?"student":"guest",grants:grants.map(x=>({...x}))};document.body.classList.toggle("ms-admin",adminOK);document.getElementById("studentNav").textContent=grants.length?"Lớp của tôi ("+grants.length+")":"Học sinh / phụ huynh";window.dispatchEvent(new Event("mslynk:auth"));}
+const staffView=()=>adminOK&&route()!=="lop-cua-toi";
+function updateAccess(){window.msAccess={role:staffView()?"admin":grants.length?"student":"guest",grants:grants.map(x=>({...x}))};document.body.classList.toggle("ms-admin",staffView());document.getElementById("studentNav").textContent=grants.length?"Lớp của tôi ("+grants.length+")":"Học sinh / phụ huynh";window.dispatchEvent(new Event("mslynk:auth"));}
 function paint(){if(!["quan-ly","lop-cua-toi"].includes(route()))return;
   if(initialError){root.innerHTML='<div class="access-panel"><h1>Chưa kết nối được hệ thống lớp học</h1><p>'+html(initialError)+'</p><a class="access-link" href="">Tải lại trang</a></div>';return;}
   if(!booted){root.innerHTML='<div class="access-panel"><h1>Đang kết nối hệ thống lớp học…</h1></div>';return;}
@@ -172,8 +173,9 @@ function paintStudent(){
  const picked=activeStudentProfile();if(picked)rememberStudentEnrollment(picked.enrollmentId);
  const list=[...grants].sort((a,b)=>a.studentName.localeCompare(b.studentName,'vi')||a.groupName.localeCompare(b.groupName,'vi',{numeric:true})).map(t=>{const selected=t.enrollmentId===picked?.enrollmentId;return '<div class="access-profile student-choice-row'+(selected?' is-current':'')+'"><div class="student-choice-info"><span class="student-choice-avatar" aria-hidden="true">HS</span><div><strong>'+html(t.studentName)+'</strong><div class="access-meta">'+html(t.groupName)+' · '+html(programName(t.program))+'</div></div></div>'+btn('chooseStudentProfile',selected?'Đang học · Mở lớp':'Vào lớp này',selected?'secondary':'',t.enrollmentId)+'</div>'}).join('');
  const active=picked?'<section class="access-block" id="selectedStudentWork"><div class="access-top"><div><h2>'+html(picked.studentName)+'</h2><p class="access-note">'+html(picked.groupName)+' · '+html(programName(picked.program))+'</p></div>'+btn('openStudentLibrary','Thư viện tự học','secondary',picked.enrollmentId)+'</div>'+studentAssignmentList(picked)+'</section>':'';
+ const showAddFirst=studentAddFirst||!grants.length;
  const addForm=studentForm()+'<span class="access-status" role="status"></span>';
- root.innerHTML='<div class="access-panel"><div class="access-top"><div><h1>'+(studentAddFirst?'Thêm lớp hoặc học sinh':'Chọn học sinh / lớp học')+'</h1><p class="access-note">Chọn hồ sơ của từng con. Không cần đăng xuất khi chuyển học sinh.</p></div><div class="access-actions">'+btn('openStudentAdd','＋ Thêm lớp / học sinh')+btn('refreshStudents','Làm mới','secondary')+'</div></div>'+(studentAddFirst?addForm:'')+'<div class="access-block"><h2>Các lớp được cấp quyền trên thiết bị này</h2><div class="access-profile-list">'+(list||'<div class="access-empty">'+(studentChecked?'Chưa có hồ sơ được kích hoạt.':'Đang kiểm tra phiên học sinh…')+'</div>')+'</div></div>'+active+studentWorkPanel()+(studentAddFirst?'':addForm)+(grants.length?'<hr class="access-divider"><p class="access-note">Chỉ đăng xuất nếu muốn xóa phiên của tất cả hồ sơ trên thiết bị. Khi đăng nhập lại cần mã mới.</p>'+btn('logoutStudent','Đăng xuất tất cả hồ sơ','secondary'):'')+'</div>';
+ root.innerHTML='<div class="access-panel"><div class="access-top"><div><h1>'+(showAddFirst?'Đăng nhập học sinh / phụ huynh':'Chọn học sinh / lớp học')+'</h1><p class="access-note">Chọn hồ sơ của từng con. Không cần đăng xuất khi chuyển học sinh.</p></div><div class="access-actions">'+btn('openStudentAdd','＋ Thêm lớp / học sinh')+btn('refreshStudents','Làm mới','secondary')+'</div></div>'+(showAddFirst?addForm:'')+'<div class="access-block"><h2>Các lớp được cấp quyền trên thiết bị này</h2><div class="access-profile-list">'+(list||'<div class="access-empty">'+(studentChecked?'Chưa có hồ sơ được kích hoạt.':'Đang kiểm tra phiên học sinh…')+'</div>')+'</div></div>'+active+studentWorkPanel()+(showAddFirst?'':addForm)+(grants.length?'<hr class="access-divider"><p class="access-note">Chỉ đăng xuất nếu muốn xóa phiên của tất cả hồ sơ trên thiết bị. Khi đăng nhập lại cần mã mới.</p>'+btn('logoutStudent','Đăng xuất tất cả hồ sơ','secondary'):'')+'</div>';
 }
 function options(list,value){return list.map(g=>'<option value="'+html(g.id)+'"'+(g.id===value?' selected':'')+'>'+html(g.name)+'</option>').join("");}
 function paintAdmin(){if(!adminOK){const email=html(ADMIN);root.innerHTML='<div class="access-panel"><h1>Quản lý giáo viên</h1><p>Chỉ dành cho tài khoản quản trị Ms Lynk.</p>'+ (pendingVerification?'<div class="access-block"><h2>Xác nhận địa chỉ email</h2><p>Mở hộp thư '+email+' và xác nhận địa chỉ email trước khi truy cập dữ liệu lớp. Kiểm tra cả thư rác.</p><div class="access-actions">'+btn("verifyRefresh","Tôi đã xác nhận email")+btn("verifySend","Gửi lại thư xác nhận","secondary")+btn("logoutAdmin","Đăng xuất","secondary")+'</div></div>':'<div class="access-block"><h2>Đăng nhập bằng mật khẩu</h2><form class="access-form" data-form="passwordLogin"><label>Email quản trị<input type="email" value="'+email+'" autocomplete="username" readonly></label>'+passwordField("loginPassword","Mật khẩu riêng của website","password","current-password")+'<div class="full"><button class="access-btn" type="submit">Đăng nhập</button></div></form><div class="access-actions" style="margin-top:12px">'+btn("passwordReset","Đặt/đổi mật khẩu qua email","secondary")+'</div><details style="margin-top:16px"><summary style="cursor:pointer;font-weight:800;color:#59762b">Lần đầu thiết lập mật khẩu</summary><form class="access-form" data-form="passwordSetup" style="margin-top:12px">'+passwordField("newPassword","Mật khẩu mới","password","new-password",true)+passwordField("confirmPassword","Nhập lại mật khẩu","confirm","new-password",true)+'<div class="full" id="passwordMatch" role="status" aria-live="polite" hidden style="font-size:.9rem;font-weight:800"></div><div class="full"><p class="access-note">Dùng ít nhất 12 ký tự, khác mật khẩu Gmail. Chỉ email quản trị đã xác minh mới được vào hệ thống.</p><button class="access-btn" type="submit">Thiết lập và gửi thư xác nhận</button></div></form></details></div><div class="access-block"><h2>Hoặc đăng nhập bằng Google</h2>'+btn("google","Đăng nhập bằng Google","secondary")+'<p class="access-note">Nếu cửa sổ Google bị treo, hãy đóng nó và dùng mật khẩu riêng ở trên.</p></div>')+'<p class="access-status" role="status" aria-live="polite"></p></div>';return;}
@@ -281,7 +283,7 @@ root.addEventListener("input",e=>{if(e.target.id==="workSearch"){const term=e.ta
 root.addEventListener("change",e=>{if(e.target.id==="groupSelect"){selected=e.target.value;editId="";libraryEdit="";assigned=[];mgResetFilters();run(async()=>{await loadLibrary();paint();});}});
 for(const type of ["copy","cut","paste","contextmenu","dragstart"]){document.addEventListener(type,e=>{if(adminOK)return;const login=e.target.closest?.('[data-form="activate"] input,[data-form="passwordLogin"] input,[data-form="passwordSetup"] input');if(login&&(type==="paste"||type==="contextmenu"))return;e.preventDefault();},true);}
 document.addEventListener('click',event=>{const button=event.target.closest('[data-student-add-shortcut]');if(button){event.preventDefault();openStudentAdd();return;}if(event.target.closest('[data-student-switch-shortcut],#studentNav'))studentAddFirst=false;});
-window.addEventListener("mslynk:route",()=>{if(route()!=='lop-cua-toi')studentAddFirst=false;paint();if(route()==="quan-ly"&&adminOK&&!fetched)refreshAdmin().catch(e=>message(errText(e),true));if(!adminOK&&studentAuth?.currentUser?.isAnonymous)refreshStudents().then(()=>{if(!busy&&route()==="lop-cua-toi")paint();}).catch(e=>message(errText(e),true));});
+window.addEventListener("mslynk:route",()=>{if(route()!=='lop-cua-toi')studentAddFirst=false;if((window.msAccess.role==="admin")!==staffView())updateAccess();paint();if(route()==="quan-ly"&&adminOK&&!fetched)refreshAdmin().catch(e=>message(errText(e),true));if(!adminOK&&studentAuth?.currentUser?.isAnonymous)refreshStudents().then(()=>{if(!busy&&route()==="lop-cua-toi")paint();}).catch(e=>message(errText(e),true));});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!busy&&!adminOK)refreshStudents(true).then(()=>{if(route()==="lop-cua-toi")paint();}).catch(e=>message(errText(e),true));});
 async function refreshVerifiedAdmin(user){
  const epoch=++adminEpoch;adminOK=false;pendingVerification=false;groups=[];roster=[];histories=[];worksheets=[];assigned=[];libraryEdit="";tickets.clear();fetched=false;editId="";
@@ -1311,7 +1313,9 @@ function mgInviteMessage(studentName,classNames,phone,code,expiresAt){
   'Mã kích hoạt dùng một lần: '+code,
   'Hạn kích hoạt: '+formatDate(expiresAt),
   '',
-  'Vào https://mslynkenglish.github.io và chọn Học sinh / phụ huynh. Không chia sẻ mã. Sau khi kích hoạt hãy duy trì đăng nhập; đổi thiết bị cần được giáo viên cấp mã mới.'
+  'Mở trực tiếp trang đăng nhập học sinh / phụ huynh:',
+  'https://mslynkenglish.github.io/?view=student#lop-cua-toi',
+  'Nhập số Zalo và mã được cấp. Không chia sẻ mã. Sau khi kích hoạt hãy duy trì đăng nhập; đổi thiết bị cần được giáo viên cấp mã mới.'
  ].join('\n');
 }
 async function mgCopyCode(id){
@@ -1623,7 +1627,7 @@ function staffMeasureHeader(){document.body.style.setProperty('--staff-header-he
 if(typeof ResizeObserver==='function')new ResizeObserver(staffMeasureHeader).observe(staffHead);
 window.addEventListener('resize',staffMeasureHeader,{passive:true});staffMeasureHeader();
 function staffSyncNav(){
- staffTop.hidden=!adminOK;staffBar.hidden=!adminOK;staffGuestNav.hidden=adminOK;if(!adminOK)staffMenuOpen(false);staffMeasureHeader();
+ const showStaff=staffView();staffTop.hidden=!showStaff;staffBar.hidden=!showStaff;staffGuestNav.hidden=showStaff;if(!showStaff)staffMenuOpen(false);staffMeasureHeader();
  const loc=route(),grade=Number(loc.match(/^lop-(\d+)$/)?.[1]||0),section=grade>=6&&grade<=9?'thcs':grade>=10&&grade<=12?'thpt':loc;
  for(const a of staffLibraryMenu.querySelectorAll('[data-staff-library]')){if(a.dataset.staffLibrary===section)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')}
 
@@ -1799,8 +1803,8 @@ function bnInstall(cfg){
 const bnMsCol=(d,cid)=>F.collection(d,'classGroups',cid,'birthdayProfiles');
 const bnMsRef=(d,cid,sid)=>F.doc(d,'classGroups',cid,'birthdayProfiles',sid);
 function bnMsIdentity(){
- if(adminOK&&adminAuth?.currentUser&&fetched){const classes=groups.filter(mgGroupActive);return {type:'staff',uid:adminAuth.currentUser.uid,classes,scope:classes.map(c=>c.id).sort().join(',')};}
- const m=activeStudentProfile();if(!adminOK&&m&&studentAuth?.currentUser?.isAnonymous)return {type:'student',uid:studentAuth.currentUser.uid,member:m,scope:m.groupId+':'+m.enrollmentId};
+ if(staffView()&&adminAuth?.currentUser&&fetched){const classes=groups.filter(mgGroupActive);return {type:'staff',uid:adminAuth.currentUser.uid,classes,scope:classes.map(c=>c.id).sort().join(',')};}
+ const m=activeStudentProfile();if(!staffView()&&m&&studentAuth?.currentUser?.isAnonymous)return {type:'student',uid:studentAuth.currentUser.uid,member:m,scope:m.groupId+':'+m.enrollmentId};
  return null;
 }
 async function bnMsLoad(i){
