@@ -1920,20 +1920,47 @@ const previousAction=doAction;doAction=async function(action,id){
 };
 })();
 
-import './teacher-works-v1.js?v=1';
-globalThis.TeacherWorksV1.install({
- root:'classGroups',
- services:()=>({F,db:adminOK&&route()==='quan-ly'?db:studentDb}),
- identity:()=>adminOK&&route()==='quan-ly'?'staff:'+adminAuth?.currentUser?.uid:route()==='lop-cua-toi'&&activeStudentProfile()&&studentAuth?.currentUser?.uid?'student:'+studentAuth.currentUser.uid+':'+activeStudentProfile().enrollmentId:'',
- staff:()=>adminOK&&route()==='quan-ly',
- classes:()=>groups.map(g=>({...g,active:!g.archived,program:g.program})),
- selected:()=>selected,
- roster:async cid=>(await getAll(db,'enrollments')).filter(s=>s.groupId===cid).map(s=>({id:s.id,name:s.studentName})),
- legacy:async p=>(await getAll(db,'worksheetLibrary')).filter(w=>w.program===p&&w.kind!=='interactive'&&w.prompt),
- student:()=>{const p=route()==='lop-cua-toi'&&activeStudentProfile();return p?{cid:p.groupId,sid:p.enrollmentId,name:p.studentName,className:p.groupName}:null},
- examRunning:()=>!!currentWork&&['running','starting','loading'].includes(currentWork.status),
- mount:()=>adminOK&&route()==='quan-ly'?root.querySelector('.ms-staff-panel .access-top .access-actions'):route()==='lop-cua-toi'?root.querySelector('#selectedStudentWork'):null
-});
-
-
 boot();
+
+// Keep existing classes and assignments usable while the new Firestore rules roll out.
+import('./teacher-works-v1.js?v=2').then(()=>{
+ let check=null;
+ const staff=()=>adminOK && route()==='quan-ly' && !!adminAuth?.currentUser?.uid;
+ const profile=()=>route()==='lop-cua-toi' && studentAuth?.currentUser?.uid && activeStudentProfile();
+ const identity=()=>{
+   if(staff())return 'staff:'+adminAuth.currentUser.uid;
+   const p=profile();
+   return p?'student:'+studentAuth.currentUser.uid+':'+p.groupId+':'+p.enrollmentId:'';
+ };
+ const mount=()=>{
+   const uid=identity();
+   if(!uid){check=null;return null}
+   const teacher=staff();
+   const host=teacher?root.querySelector('.ms-staff-panel .access-top .access-actions'):root.querySelector('#selectedStudentWork');
+   if(!host || !F)return null;
+   const cid=teacher?(groups.find(g=>g.id===selected&&mgGroupActive(g))||groups.find(mgGroupActive))?.id:profile()?.groupId;
+   if(!cid)return null;
+   // A single read of the same class query verifies access without creating any documents.
+   if(!check||check.uid!==uid||check.cid!==cid||Date.now()>=check.retryAt){
+     const slot=check={uid,cid,ok:false,retryAt:Infinity};
+     const c=F.collection(teacher?db:studentDb,'classGroups',cid,'teacherAssignmentsV1');
+     F.getDocsFromServer(F.query(c,F.where('active','==',true),F.limit(1)))
+       .then(()=>{slot.ok=true})
+       .catch(()=>{slot.retryAt=Date.now()+60000});
+   }
+   return check.ok?host:null;
+ };
+ globalThis.TeacherWorksV1.install({
+   root:'classGroups',identity,staff,mount,
+   services:()=>({F,db:staff()?db:studentDb}),
+   classes:()=>groups.map(g=>({...g,active:mgGroupActive(g)})),
+   selected:()=>selected,
+   roster:async cid=>(await listDocs(F.query(F.collection(db,'enrollments'),F.where('groupId','==',cid))))
+     .sort(mgSort).map(s=>({id:s.id,name:s.studentName,removed:!mgVisible(s)})),
+   legacy:async program=>(await listDocs(F.query(F.collection(db,'worksheetLibrary'),F.where('program','==',program))))
+     .filter(w=>w.kind!=='interactive'&&w.prompt),
+   student:()=>{const p=profile();return p?{cid:p.groupId,sid:p.enrollmentId,name:p.studentName,className:p.groupName}:null},
+   examRunning:()=>studentProfileLocked()
+ });
+}).catch(()=>console.warn('Không tải được tính năng phiếu giáo viên.'));
+
