@@ -1927,7 +1927,7 @@ const previousAction=doAction;doAction=async function(action,id){
 boot();
 
 // Keep existing classes and assignments usable while the new Firestore rules roll out.
-import('./teacher-works-v1.js?v=2').then(()=>{
+import('./teacher-works-v1.js?v=3-listening').then(()=>{
  let check=null;
  const staff=()=>adminOK && route()==='quan-ly' && !!adminAuth?.currentUser?.uid;
  const profile=()=>route()==='lop-cua-toi' && studentAuth?.currentUser?.uid && activeStudentProfile();
